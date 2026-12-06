@@ -30,7 +30,7 @@ Participant::Participant(ParticipantConfig config) : impl_(std::make_unique<Impl
 
 Participant::~Participant() { stop(); }
 
-uint8_t Participant::max_domain_id() { return espp::RtpsParticipant::kMaxDomainId; }
+uint8_t Participant::max_domain_id() { return espp::RtpsParticipant::max_domain_id(); }
 
 bool Participant::start() {
   try {
