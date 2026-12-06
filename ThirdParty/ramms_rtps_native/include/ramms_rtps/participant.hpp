@@ -14,8 +14,9 @@
 // the caller's.
 //
 // Message types: the member templates are instantiated inside the library for
-// the rammp-rtps messages listed in participant.cpp. Another type links to
-// nothing: add it there.
+// the rammp-rtps messages listed in CMakeLists.txt (RAMMS_RTPS_MESSAGES). Another
+// type links to nothing: add it there, or use the calls by topic and type name with
+// a CdrWriter (cdr_stream.hpp).
 
 #pragma once
 
@@ -24,12 +25,88 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <type_traits>
 
 #include "messages/topic.hpp"
 
 namespace ramms_rtps {
 
 enum class Reliability : uint8_t { BestEffort, Reliable };
+
+/// espp's per-endpoint priority (espp::QosBand): a non-Normal band asks for a dedicated
+/// receive port, rationed (4 per participant).
+enum class Band : uint8_t { Critical, High, Normal, Low };
+
+/// The QoS of an endpoint added by topic and type name.
+struct EndpointOptions {
+  Reliability reliability{Reliability::Reliable};
+  Band band{Band::Normal};
+};
+
+/// A sample as it arrived: CDR-encapsulated bytes (header included), valid only for the
+/// duration of the call.
+using SampleCallback = std::function<void(const uint8_t *data, std::size_t size)>;
+
+/// Replies to one service request, once (later calls are ignored), from any thread. Copyable.
+class ServiceResponder {
+public:
+  ServiceResponder();
+  ~ServiceResponder();
+  ServiceResponder(const ServiceResponder &);
+  ServiceResponder &operator=(const ServiceResponder &);
+  /// False for a default-constructed responder.
+  bool valid() const;
+  /// Send the CDR-encapsulated reply, correlated to the request.
+  void reply(const uint8_t *data, std::size_t size) const;
+
+private:
+  friend class Participant;
+  struct State;
+  std::shared_ptr<State> state_;
+};
+
+/// A service server's handler: the CDR-encapsulated request, and the responder to answer it
+/// with, now or later. Runs on an espp worker thread: return promptly.
+using ServiceHandler =
+    std::function<void(const uint8_t *request, std::size_t size, ServiceResponder responder)>;
+
+/// A service server or client's options.
+struct ServiceOptions {
+  Band band{Band::Normal};
+  /// Client: a request unanswered this long is given up on (its abandon callback runs).
+  /// 0: never.
+  uint32_t request_timeout_ms{30000};
+  /// Client: requests that may be pending at once. 0: unlimited.
+  uint32_t max_pending_requests{64};
+};
+
+/// Calls one service. Obtained from Participant::add_service_client(); valid until the
+/// participant stops.
+class ServiceClient {
+public:
+  ~ServiceClient();
+  ServiceClient(const ServiceClient &) = delete;
+  ServiceClient &operator=(const ServiceClient &) = delete;
+
+  /// Servers matched right now (0 until discovery has run).
+  std::size_t server_count() const;
+  /// Requests sent and not yet answered or given up on.
+  std::size_t pending_count() const;
+  /// Send a CDR-encapsulated request. `on_reply` gets the CDR-encapsulated reply;
+  /// `on_abandon` runs instead when the request is given up on (timeout, or the
+  /// participant stopping). Both run on espp threads. False (and neither runs) when no
+  /// server is matched, the request could not be queued, or the participant has stopped.
+  bool call_async(const uint8_t *request, std::size_t size, SampleCallback on_reply,
+                  std::function<void()> on_abandon);
+
+private:
+  friend class Participant;
+  struct Impl;
+  explicit ServiceClient(std::shared_ptr<Impl> impl);
+  // Shared with the participant, which detaches it when it stops: espp's client is only
+  // valid until then.
+  std::shared_ptr<Impl> impl_;
+};
 
 enum class LogLevel : uint8_t { Debug, Info, Warn, Error };
 
@@ -84,14 +161,42 @@ public:
 
   /// Add a reader for `topic`; `on_sample` runs on an espp worker thread for
   /// each sample that deserializes as Msg (others are dropped, with a log line).
+  /// Msg comes from the topic alone, so a lambda can be passed as is.
   template <class Msg>
-  bool add_reader(const rammp::Topic<Msg> &topic, std::function<void(const Msg &)> on_sample,
+  bool add_reader(const rammp::Topic<Msg> &topic,
+                  std::function<void(const std::type_identity_t<Msg> &)> on_sample,
                   Reliability reliability = Reliability::Reliable);
 
   /// Remote readers matched to this topic's writer, or remote writers matched
   /// to its reader.
   std::size_t matched_readers(const char *topic) const;
   std::size_t matched_writers(const char *topic) const;
+
+  // --- Endpoints by topic and type name, for samples the caller encodes itself ---------
+  // (CdrWriter / CdrReader, Unreal's reflection). The same engine endpoints as the typed
+  // calls above: one writer per topic, one reader per topic.
+
+  /// Add a writer for `topic` with DDS type `type_name` (e.g. "std_msgs::msg::dds_::String_").
+  bool add_writer(const std::string &topic, const std::string &type_name,
+                  const EndpointOptions &options = {});
+  /// Queue a CDR-encapsulated sample on `topic`'s writer. False when there is no such
+  /// writer or the sample is too large.
+  bool publish(const std::string &topic, const uint8_t *data, std::size_t size);
+  /// Add a reader for `topic`; `on_sample` runs on an espp worker thread for each sample.
+  bool add_reader(const std::string &topic, const std::string &type_name, SampleCallback on_sample,
+                  const EndpointOptions &options = {});
+
+  // --- Services: ROS 2 request/reply (rq/<name>Request, rr/<name>Reply) ----------------
+
+  /// Serve `service` (a ROS 2 name, "/add_two_ints") of base type `type_name`
+  /// ("example_interfaces::srv::dds_::AddTwoInts"; the _Request_/_Response_ suffixes are
+  /// added). The handler answers each request through its responder.
+  bool add_service_server(const std::string &service, const std::string &type_name,
+                          ServiceHandler handler, const ServiceOptions &options = {});
+  /// A client for `service`, or nullptr (not started, or the endpoints failed).
+  std::shared_ptr<ServiceClient> add_service_client(const std::string &service,
+                                                    const std::string &type_name,
+                                                    const ServiceOptions &options = {});
 
 private:
   struct Impl;

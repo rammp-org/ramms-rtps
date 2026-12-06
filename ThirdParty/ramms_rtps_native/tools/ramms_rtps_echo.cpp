@@ -65,24 +65,21 @@ int main(int argc, char **argv) {
     return 1;
   }
   Latest imu, odom, tf;
-  participant.add_reader(rammp::kBaseImu, std::function<void(const rammp::Imu &)>(
-                                              [&imu](const rammp::Imu &m) {
-                                                std::lock_guard<std::mutex> lock(imu.mutex);
-                                                imu.imu = m;
-                                                imu.count++;
-                                              }));
-  participant.add_reader(rammp::kBaseOdom, std::function<void(const rammp::Odometry &)>(
-                                               [&odom](const rammp::Odometry &m) {
-                                                 std::lock_guard<std::mutex> lock(odom.mutex);
-                                                 odom.odom = m;
-                                                 odom.count++;
-                                               }));
-  participant.add_reader(rammp::kTf, std::function<void(const rammp::TFMessage &)>(
-                                         [&tf](const rammp::TFMessage &m) {
-                                           std::lock_guard<std::mutex> lock(tf.mutex);
-                                           tf.tf = m;
-                                           tf.count++;
-                                         }));
+  participant.add_reader(rammp::kBaseImu, [&imu](const rammp::Imu &m) {
+    std::lock_guard<std::mutex> lock(imu.mutex);
+    imu.imu = m;
+    imu.count++;
+  });
+  participant.add_reader(rammp::kBaseOdom, [&odom](const rammp::Odometry &m) {
+    std::lock_guard<std::mutex> lock(odom.mutex);
+    odom.odom = m;
+    odom.count++;
+  });
+  participant.add_reader(rammp::kTf, [&tf](const rammp::TFMessage &m) {
+    std::lock_guard<std::mutex> lock(tf.mutex);
+    tf.tf = m;
+    tf.count++;
+  });
   std::printf("listening on domain %u for %d s\n", static_cast<unsigned>(participant.domain_id()),
               seconds);
 
@@ -90,8 +87,8 @@ int main(int argc, char **argv) {
   for (int s = 0; s < seconds; ++s) {
     std::this_thread::sleep_for(1s);
     const int n_imu = imu.count.load(), n_odom = odom.count.load(), n_tf = tf.count.load();
-    std::printf("t=%2ds  imu %3d Hz  odom %3d Hz  tf %3d Hz  (matched writers %zu/%zu/%zu)\n", s + 1,
-                n_imu - last_imu, n_odom - last_odom, n_tf - last_tf,
+    std::printf("t=%2ds  imu %3d Hz  odom %3d Hz  tf %3d Hz  (matched writers %zu/%zu/%zu)\n",
+                s + 1, n_imu - last_imu, n_odom - last_odom, n_tf - last_tf,
                 participant.matched_writers(rammp::kBaseImu.name),
                 participant.matched_writers(rammp::kBaseOdom.name),
                 participant.matched_writers(rammp::kTf.name));
@@ -115,15 +112,15 @@ int main(int argc, char **argv) {
                   "v=(%.3f %.3f) m/s w=%.3f rad/s\n",
                   m.header.frame_id.c_str(), m.child_frame_id.c_str(), stamp_of(m.header),
                   m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z,
-                  yaw_of(m.pose.pose.orientation) * 180.0 / 3.14159265358979, m.twist.twist.linear.x,
-                  m.twist.twist.linear.y, m.twist.twist.angular.z);
+                  yaw_of(m.pose.pose.orientation) * 180.0 / 3.14159265358979,
+                  m.twist.twist.linear.x, m.twist.twist.linear.y, m.twist.twist.angular.z);
     }
     if (n_tf > 0) {
       std::lock_guard<std::mutex> lock(tf.mutex);
       for (const auto &t : tf.tf.transforms) {
         std::printf("  tf   %s -> %s (%.3f %.3f %.3f)\n", t.header.frame_id.c_str(),
-                    t.child_frame_id.c_str(), t.transform.translation.x,
-                    t.transform.translation.y, t.transform.translation.z);
+                    t.child_frame_id.c_str(), t.transform.translation.x, t.transform.translation.y,
+                    t.transform.translation.z);
       }
     }
   }

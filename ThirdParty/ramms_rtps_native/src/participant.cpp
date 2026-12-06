@@ -24,7 +24,8 @@ espp::Logger::Verbosity to_verbosity(LogLevel level) {
 
 } // namespace
 
-Participant::Participant(ParticipantConfig config) : impl_(std::make_unique<Impl>()) {
+Participant::Participant(ParticipantConfig config)
+    : impl_(std::make_unique<Impl>()) {
   impl_->config = std::move(config);
 }
 
@@ -73,6 +74,14 @@ void Participant::stop() {
     {
       std::lock_guard<std::mutex> lock(impl_->mutex);
       rtps = std::move(impl_->rtps);
+      // Detach the service clients first: espp's clients are only valid until stop().
+      for (auto &weak : impl_->clients) {
+        if (auto client = weak.lock()) {
+          std::lock_guard<std::mutex> client_lock(client->mutex);
+          client->client.reset();
+        }
+      }
+      impl_->clients.clear();
     }
     if (rtps) {
       rtps->stop();
@@ -105,6 +114,218 @@ std::size_t Participant::matched_writers(const char *topic) const {
   } catch (...) {
     return 0;
   }
+}
+
+// --- Endpoints by topic and type name -----------------------------------------------------
+
+bool Participant::add_writer(const std::string &topic, const std::string &type_name,
+                             const EndpointOptions &options) {
+  try {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->rtps) {
+      return false;
+    }
+    const bool ok = impl_->rtps->add_writer({.topic = topic,
+                                             .type_name = type_name,
+                                             .reliability = to_reliability(options.reliability),
+                                             .band = to_band(options.band)});
+    if (!ok) {
+      impl_->log(LogLevel::Error, "add_writer(" + topic + ", " + type_name + ") failed");
+    }
+    return ok;
+  } catch (const std::exception &e) {
+    impl_->log(LogLevel::Error, "add_writer(" + topic + "): " + e.what());
+  } catch (...) {
+  }
+  return false;
+}
+
+bool Participant::publish(const std::string &topic, const uint8_t *data, std::size_t size) {
+  if (data == nullptr || size < 4) {
+    return false;
+  }
+  try {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->rtps && impl_->rtps->publish(topic, std::span<const uint8_t>(data, size));
+  } catch (const std::exception &e) {
+    impl_->log(LogLevel::Error, "publish(" + topic + "): " + e.what());
+  } catch (...) {
+  }
+  return false;
+}
+
+bool Participant::add_reader(const std::string &topic, const std::string &type_name,
+                             SampleCallback on_sample, const EndpointOptions &options) {
+  try {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->rtps) {
+      return false;
+    }
+    Impl *impl = impl_.get();
+    auto callback = [impl, topic,
+                     on_sample = std::move(on_sample)](std::span<const uint8_t> payload) {
+      try {
+        if (on_sample) {
+          on_sample(payload.data(), payload.size());
+        }
+      } catch (...) {
+        impl->log(LogLevel::Error, "a reader callback on " + topic + " threw");
+      }
+    };
+    const bool ok = impl_->rtps->add_reader({.topic = topic,
+                                             .type_name = type_name,
+                                             .reliability = to_reliability(options.reliability),
+                                             .on_sample = std::move(callback),
+                                             .band = to_band(options.band)});
+    if (!ok) {
+      impl_->log(LogLevel::Error, "add_reader(" + topic + ", " + type_name + ") failed");
+    }
+    return ok;
+  } catch (const std::exception &e) {
+    impl_->log(LogLevel::Error, "add_reader(" + topic + "): " + e.what());
+  } catch (...) {
+  }
+  return false;
+}
+
+// --- Services ---------------------------------------------------------------------------
+
+ServiceResponder::ServiceResponder() = default;
+ServiceResponder::~ServiceResponder() = default;
+ServiceResponder::ServiceResponder(const ServiceResponder &) = default;
+ServiceResponder &ServiceResponder::operator=(const ServiceResponder &) = default;
+
+bool ServiceResponder::valid() const { return state_ && state_->responder.valid(); }
+
+void ServiceResponder::reply(const uint8_t *data, std::size_t size) const {
+  if (!state_ || data == nullptr) {
+    return;
+  }
+  try {
+    // espp's responder replies once and no-ops after its participant stops.
+    state_->responder.reply(std::span<const uint8_t>(data, size));
+  } catch (...) {
+  }
+}
+
+ServiceClient::ServiceClient(std::shared_ptr<Impl> impl)
+    : impl_(std::move(impl)) {}
+ServiceClient::~ServiceClient() = default;
+
+std::size_t ServiceClient::server_count() const {
+  try {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->client ? impl_->client->server_count() : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+std::size_t ServiceClient::pending_count() const {
+  try {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->client ? impl_->client->pending_count() : 0;
+  } catch (...) {
+    return 0;
+  }
+}
+
+bool ServiceClient::call_async(const uint8_t *request, std::size_t size, SampleCallback on_reply,
+                               std::function<void()> on_abandon) {
+  if (request == nullptr) {
+    return false;
+  }
+  try {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->client) {
+      return false;
+    }
+    auto reply = [on_reply = std::move(on_reply)](std::span<const uint8_t> payload) {
+      try {
+        if (on_reply) {
+          on_reply(payload.data(), payload.size());
+        }
+      } catch (...) {
+      }
+    };
+    auto abandon = [on_abandon = std::move(on_abandon)]() {
+      try {
+        if (on_abandon) {
+          on_abandon();
+        }
+      } catch (...) {
+      }
+    };
+    return impl_->client->call_async(std::span<const uint8_t>(request, size), std::move(reply),
+                                     std::move(abandon));
+  } catch (...) {
+    return false;
+  }
+}
+
+bool Participant::add_service_server(const std::string &service, const std::string &type_name,
+                                     ServiceHandler handler, const ServiceOptions &options) {
+  try {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->rtps) {
+      return false;
+    }
+    Impl *impl = impl_.get();
+    auto deferred = [impl, service, handler = std::move(handler)](
+                        std::span<const uint8_t> request,
+                        espp::RtpsParticipant::ServiceResponder responder) {
+      try {
+        ServiceResponder wrapped;
+        wrapped.state_ = std::make_shared<ServiceResponder::State>(
+            ServiceResponder::State{std::move(responder)});
+        if (handler) {
+          handler(request.data(), request.size(), std::move(wrapped));
+        }
+      } catch (...) {
+        impl->log(LogLevel::Error, "the service handler for " + service + " threw");
+      }
+    };
+    const bool ok = impl_->rtps->add_service_server_deferred(
+        {.service = service, .type_name = type_name, .band = to_band(options.band)},
+        std::move(deferred));
+    if (!ok) {
+      impl_->log(LogLevel::Error, "add_service_server(" + service + ", " + type_name + ") failed");
+    }
+    return ok;
+  } catch (const std::exception &e) {
+    impl_->log(LogLevel::Error, "add_service_server(" + service + "): " + e.what());
+  } catch (...) {
+  }
+  return false;
+}
+
+std::shared_ptr<ServiceClient> Participant::add_service_client(const std::string &service,
+                                                               const std::string &type_name,
+                                                               const ServiceOptions &options) {
+  try {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->rtps) {
+      return nullptr;
+    }
+    auto client = impl_->rtps->add_service_client(
+        {.service = service,
+         .type_name = type_name,
+         .band = to_band(options.band),
+         .request_timeout = std::chrono::milliseconds(options.request_timeout_ms),
+         .max_pending_requests = options.max_pending_requests});
+    if (!client) {
+      impl_->log(LogLevel::Error, "add_service_client(" + service + ", " + type_name + ") failed");
+      return nullptr;
+    }
+    auto state = std::make_shared<ServiceClient::Impl>();
+    state->client = std::move(client);
+    impl_->clients.push_back(state);
+    return std::shared_ptr<ServiceClient>(new ServiceClient(std::move(state)));
+  } catch (const std::exception &e) {
+    impl_->log(LogLevel::Error, "add_service_client(" + service + "): " + e.what());
+  } catch (...) {
+  }
+  return nullptr;
 }
 
 } // namespace ramms_rtps
