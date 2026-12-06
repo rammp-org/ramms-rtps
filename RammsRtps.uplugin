@@ -1,0 +1,28 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "RAMMS RTPS",
+	"Description": "Hosts an RTPS (DDS) participant in the simulator, so robot software in C++ or Python (espp, ROS 2) discovers the simulated robot's sensors and actuators as it discovers the real robot's.",
+	"Category": "Robotics",
+	"CreatedBy": "RAMMP",
+	"CreatedByURL": "https://github.com/rammp-org",
+	"DocsURL": "https://github.com/rammp-org/ramms-rtps",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "RammsRtps",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [ "Win64" ]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "RammsCore",
+			"Enabled": true
+		}
+	]
+}

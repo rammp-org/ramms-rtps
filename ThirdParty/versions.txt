@@ -1,0 +1,12 @@
+# The native sources ThirdParty/build.ps1 builds into ThirdParty/install/<platform>.
+# RammsRtps.Build.cs refuses an install built from other refs (INSTALLED.txt): after
+# changing a ref here, run build.ps1 again.
+
+# espp: the host RTPS stack (RtpsParticipant) and the cdr serializer.
+# a603348c = esp-cpp/espp#981 (runtime domain id), until it is merged and tagged.
+ESPP_REPOSITORY=https://github.com/esp-cpp/espp.git
+ESPP_REF=a603348cfdd6a092d5e2999e822a80dde9381e87
+
+# rammp-rtps: the RAMMP robots' topic and type catalogue (header-only C++20 structs).
+RAMMP_RTPS_REPOSITORY=https://github.com/rammp-org/rammp-rtps.git
+RAMMP_RTPS_REF=17627b005b7eb7fce22fe765d3294f3365dd0200

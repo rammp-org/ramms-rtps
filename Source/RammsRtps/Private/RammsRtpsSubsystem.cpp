@@ -1,0 +1,201 @@
+// Copyright (c) 2026 RAMMP. MIT License.
+
+#include "RammsRtpsSubsystem.h"
+
+#include "Engine/Engine.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "RammsRtpsNative.h"
+
+namespace
+{
+	// On-screen message key for the domain-0 warning (kept while play runs).
+	constexpr uint64 DomainZeroMessageKey = 0x52544D5053300000ull; // "RTMPS0"
+
+	bool ParseDomainZeroPolicy(const FString& Text, ERammsRtpsDomainZeroPolicy& Out)
+	{
+		if (Text.Equals(TEXT("Allow"), ESearchCase::IgnoreCase))
+		{
+			Out = ERammsRtpsDomainZeroPolicy::Allow;
+			return true;
+		}
+		if (Text.Equals(TEXT("Warn"), ESearchCase::IgnoreCase))
+		{
+			Out = ERammsRtpsDomainZeroPolicy::Warn;
+			return true;
+		}
+		if (Text.Equals(TEXT("Refuse"), ESearchCase::IgnoreCase))
+		{
+			Out = ERammsRtpsDomainZeroPolicy::Refuse;
+			return true;
+		}
+		return false;
+	}
+} // namespace
+
+URammsRtpsSubsystem::URammsRtpsSubsystem() = default;
+URammsRtpsSubsystem::~URammsRtpsSubsystem() = default;
+
+URammsRtpsSubsystem::FResolved URammsRtpsSubsystem::Resolve()
+{
+	const URammsRtpsSettings* Settings = GetDefault<URammsRtpsSettings>();
+	FResolved				  Config;
+	Config.bEnabled = Settings->bEnabled;
+	Config.DomainId = Settings->DomainId;
+	Config.InterfaceAddress = Settings->InterfaceAddress;
+	Config.InterfaceNetmask = Settings->InterfaceNetmask;
+	Config.DomainZeroPolicy = Settings->DomainZeroPolicy;
+	Config.bPublishBaseTopics = Settings->bPublishBaseTopics;
+
+	const TCHAR* CommandLine = FCommandLine::Get();
+	if (FParse::Param(CommandLine, TEXT("RammsRtps")))
+	{
+		Config.bEnabled = true;
+	}
+	if (FParse::Param(CommandLine, TEXT("NoRammsRtps")))
+	{
+		Config.bEnabled = false;
+	}
+	FParse::Value(CommandLine, TEXT("RammsRtpsDomain="), Config.DomainId);
+	FParse::Value(CommandLine, TEXT("RammsRtpsInterface="), Config.InterfaceAddress);
+	FString Policy;
+	if (FParse::Value(CommandLine, TEXT("RammsRtpsDomainZero="), Policy)
+		&& !ParseDomainZeroPolicy(Policy, Config.DomainZeroPolicy))
+	{
+		UE_LOG(LogRammsRtps, Warning, TEXT("-RammsRtpsDomainZero=%s is not Allow, Warn or Refuse: kept %s"), *Policy,
+			*UEnum::GetValueAsString(Config.DomainZeroPolicy));
+	}
+	return Config;
+}
+
+void URammsRtpsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	const FResolved Config = Resolve();
+	if (!Config.bEnabled)
+	{
+		StatusText = TEXT("RTPS: off (Project Settings > Plugins > RAMMS RTPS, or -RammsRtps)");
+		return;
+	}
+	Start(Config);
+}
+
+void URammsRtpsSubsystem::Deinitialize()
+{
+	Stop();
+	Super::Deinitialize();
+}
+
+void URammsRtpsSubsystem::Start(const FResolved& Config)
+{
+#if RAMMS_RTPS_WITH_NATIVE
+	const int32 MaxDomain = ramms_rtps::Participant::max_domain_id();
+	if (Config.DomainId < 0 || Config.DomainId > MaxDomain)
+	{
+		StatusText = FString::Printf(TEXT("RTPS: not started: domain %d is outside 0..%d"), Config.DomainId, MaxDomain);
+		UE_LOG(LogRammsRtps, Error, TEXT("%s"), *StatusText);
+		return;
+	}
+	if (Config.DomainId == 0)
+	{
+		switch (Config.DomainZeroPolicy)
+		{
+			case ERammsRtpsDomainZeroPolicy::Refuse:
+				StatusText = TEXT("RTPS: not started: domain 0 is the real robots' domain, and DomainZeroPolicy is Refuse");
+				UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *StatusText);
+				return;
+			case ERammsRtpsDomainZeroPolicy::Warn:
+			{
+				const FString Message = TEXT("RTPS is on domain 0, the real robots' domain: the simulator can reach a real robot on this network.");
+				UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *Message);
+				if (GEngine)
+				{
+					GEngine->AddOnScreenDebugMessage(DomainZeroMessageKey, 3600.f, FColor::Yellow, Message);
+				}
+				break;
+			}
+			case ERammsRtpsDomainZeroPolicy::Allow:
+			default:
+				break;
+		}
+	}
+
+	ramms_rtps::ParticipantConfig NativeConfig;
+	NativeConfig.domain_id = static_cast<uint8_t>(Config.DomainId);
+	NativeConfig.interface_address = TCHAR_TO_UTF8(*Config.InterfaceAddress);
+	NativeConfig.interface_netmask = TCHAR_TO_UTF8(*Config.InterfaceNetmask);
+	// Called from espp's worker threads as well as this one: UE_LOG is thread-safe.
+	NativeConfig.log_sink = [](ramms_rtps::LogLevel Level, const std::string& Message) {
+		const FString Text = UTF8_TO_TCHAR(Message.c_str());
+		switch (Level)
+		{
+			case ramms_rtps::LogLevel::Error:
+				UE_LOG(LogRammsRtps, Error, TEXT("%s"), *Text);
+				break;
+			case ramms_rtps::LogLevel::Warn:
+				UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *Text);
+				break;
+			default:
+				UE_LOG(LogRammsRtps, Log, TEXT("%s"), *Text);
+				break;
+		}
+	};
+
+	Participant = MakeShared<ramms_rtps::Participant>(std::move(NativeConfig));
+	if (!Participant->start())
+	{
+		Participant.Reset();
+		StatusText = FString::Printf(TEXT("RTPS: not started on domain %d (see the log)"), Config.DomainId);
+		UE_LOG(LogRammsRtps, Error, TEXT("%s"), *StatusText);
+		return;
+	}
+	ActiveDomainId = Config.DomainId;
+	bPublishBaseTopics = Config.bPublishBaseTopics;
+	const FString Interface = Config.InterfaceAddress.IsEmpty() ? TEXT("auto") : Config.InterfaceAddress;
+	StatusText = FString::Printf(TEXT("RTPS: running on domain %d (interface %s)"), ActiveDomainId, *Interface);
+	UE_LOG(LogRammsRtps, Log, TEXT("%s"), *StatusText);
+#else
+	StatusText = TEXT("RTPS: not available: the plugin was built without its native library (run ThirdParty/build.ps1)");
+	UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *StatusText);
+#endif
+}
+
+void URammsRtpsSubsystem::Stop()
+{
+#if RAMMS_RTPS_WITH_NATIVE
+	if (Participant)
+	{
+		Participant->stop();
+		Participant.Reset();
+		UE_LOG(LogRammsRtps, Log, TEXT("RTPS: stopped (domain %d)"), ActiveDomainId);
+	}
+#endif
+	if (GEngine)
+	{
+		GEngine->RemoveOnScreenDebugMessage(DomainZeroMessageKey);
+	}
+	Writers.Reset();
+	ActiveDomainId = -1;
+	StatusText = TEXT("RTPS: stopped");
+}
+
+bool URammsRtpsSubsystem::IsRunning() const
+{
+#if RAMMS_RTPS_WITH_NATIVE
+	return Participant.IsValid() && Participant->is_started();
+#else
+	return false;
+#endif
+}
+
+ramms_rtps::Participant* URammsRtpsSubsystem::GetParticipant() const
+{
+	return IsRunning() ? Participant.Get() : nullptr;
+}
+
+bool URammsRtpsSubsystem::ClaimWriter(const FString& Topic)
+{
+	bool bAlreadyClaimed = false;
+	Writers.Add(Topic, &bAlreadyClaimed);
+	return !bAlreadyClaimed;
+}

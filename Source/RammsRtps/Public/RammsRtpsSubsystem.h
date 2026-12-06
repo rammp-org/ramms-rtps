@@ -1,0 +1,79 @@
+// Copyright (c) 2026 RAMMP. MIT License.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Subsystems/GameInstanceSubsystem.h"
+#include "Templates/SharedPointer.h"
+#include "RammsRtpsSettings.h"
+#include "RammsRtpsSubsystem.generated.h"
+
+namespace ramms_rtps
+{
+	class Participant;
+}
+
+/**
+ * The simulator's RTPS participant: one per game instance, so one per PIE session. It starts
+ * when play begins (when URammsRtpsSettings::bEnabled, or -RammsRtps) and stops when play ends.
+ * Components publish through GetParticipant(): the robot's base topics are added to the
+ * possessed robot by URammsRtpsWorldSubsystem.
+ */
+UCLASS()
+class RAMMSRTPS_API URammsRtpsSubsystem : public UGameInstanceSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	URammsRtpsSubsystem();
+	virtual ~URammsRtpsSubsystem() override;
+
+	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+	virtual void Deinitialize() override;
+
+	/** The participant is running: robot software on the same domain can discover the simulator. */
+	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
+	bool IsRunning() const;
+
+	/** The DDS domain id in use, or -1 when not running. */
+	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
+	int32 GetDomainId() const { return IsRunning() ? ActiveDomainId : -1; }
+
+	/** One line on the participant's state: running on which domain and interface, or why not. */
+	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
+	FString GetStatusText() const { return StatusText; }
+
+	/** Publish the possessed robot's base topics (URammsRtpsSettings::bPublishBaseTopics). */
+	bool ShouldPublishBaseTopics() const { return IsRunning() && bPublishBaseTopics; }
+
+	/** The running participant, or nullptr. C++ only (the facade is not a UObject). */
+	ramms_rtps::Participant* GetParticipant() const;
+
+	/** Claim the writer for Topic: true the first time (the caller then adds it to the participant),
+	 *  false after, so a component attached again does not add it twice. */
+	bool ClaimWriter(const FString& Topic);
+
+private:
+	/** The settings, with the command line's overrides applied. */
+	struct FResolved
+	{
+		bool					   bEnabled = false;
+		int32					   DomainId = 46;
+		FString					   InterfaceAddress;
+		FString					   InterfaceNetmask;
+		ERammsRtpsDomainZeroPolicy DomainZeroPolicy = ERammsRtpsDomainZeroPolicy::Warn;
+		bool					   bPublishBaseTopics = true;
+	};
+	static FResolved Resolve();
+
+	void Start(const FResolved& Config);
+	void Stop();
+
+	/** Shared, not unique: its deleter is captured where it is made (the .cpp, where the type is
+	 *  complete), so the generated code that sees only this header never needs the type. */
+	TSharedPtr<ramms_rtps::Participant> Participant;
+	TSet<FString>						Writers;
+	int32								ActiveDomainId = -1;
+	bool								bPublishBaseTopics = true;
+	FString								StatusText = TEXT("RTPS: not started");
+};
