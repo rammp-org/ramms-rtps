@@ -1,0 +1,233 @@
+// Copyright (c) 2026 RAMMP. MIT License.
+//
+// FRammsRtpsEndpoints over the wire, in one process: a "sim" participant with the endpoints, and a "peer" participant
+// standing in for robot software (typed rammp-rtps endpoints, as robot code has), on a test-only domain.
+// 1. The peer publishes Odometry; the sim's subscription decodes it into the Unreal mirror, equal to what was sent.
+// 2. The sim publishes the JointState mirror; the peer's typed reader gets the same values.
+// 3. The sim calls a service the peer serves; 4. the peer calls a service the sim serves (deferred responder).
+//
+// Run: Automation RunTests Ramms.Rtps.Endpoints
+
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS && RAMMS_RTPS_WITH_NATIVE
+
+	#include "HAL/PlatformProcess.h"
+	#include "HAL/PlatformTime.h"
+	#include "RammsRtpsCdr.h"
+	#include "RammsRtpsEndpoints.h"
+	#include "RammsRtpsNative.h"
+	#include "Tests/RammsRtpsTestMessages.h"
+
+	#include <atomic>
+	#include <mutex>
+
+namespace RammsRtpsEndpointsTest
+{
+	// Away from 0 (robots) and 46 (the sim's default).
+	constexpr uint8 Domain = 199;
+	const TCHAR*	IncService = TEXT("/ramms_rtps_test_inc");
+	const TCHAR*	DecService = TEXT("/ramms_rtps_test_dec");
+	const TCHAR*	TimeService = TEXT("ramms_rtps_test::srv::dds_::Time");
+
+	TArray<uint8> EncodeTime(int32 Sec, int64 NanoSec)
+	{
+		FRammsRtpsTestTime T;
+		T.Sec = Sec;
+		T.NanoSec.Value = NanoSec;
+		TArray<uint8> Bytes;
+		FRammsRtpsCdr::Encode(FRammsRtpsTestTime::StaticStruct(), &T, ERammsRtpsCdrVersion::Xcdr1, Bytes);
+		return Bytes;
+	}
+
+	/** The peer's side of a Time request, with the native stream directly (as robot code with a CdrWriter would). */
+	std::vector<uint8_t> PeerTime(int32 Sec, uint32 NanoSec)
+	{
+		ramms_rtps::CdrWriter W;
+		W.begin_struct();
+		W.write_i32(Sec);
+		W.write_u32(NanoSec);
+		W.end_struct();
+		return W.take();
+	}
+
+	bool PeerReadTime(const uint8_t* Data, std::size_t Size, int32& Sec, uint32& NanoSec)
+	{
+		ramms_rtps::CdrReader R(Data, Size);
+		R.begin_struct();
+		Sec = R.read_i32();
+		NanoSec = R.read_u32();
+		R.end_struct();
+		return R.ok();
+	}
+} // namespace RammsRtpsEndpointsTest
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRammsRtpsEndpointsLoopback, "Ramms.Rtps.Endpoints.Loopback",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRammsRtpsEndpointsLoopback::RunTest(const FString& Parameters)
+{
+	using namespace RammsRtpsEndpointsTest;
+
+	ramms_rtps::ParticipantConfig SimConfig;
+	SimConfig.domain_id = Domain;
+	ramms_rtps::ParticipantConfig PeerConfig;
+	PeerConfig.domain_id = Domain;
+	ramms_rtps::Participant Sim(SimConfig);
+	ramms_rtps::Participant Peer(PeerConfig);
+	if (!Sim.start() || !Peer.start())
+	{
+		AddError(TEXT("the participants did not start (no usable network interface?)"));
+		return false;
+	}
+
+	bool bOk = true;
+	{
+		FRammsRtpsEndpoints Endpoints(Sim);
+		FString				Error;
+		FRammsRtpsQos		Qos;
+
+		// 1. Peer -> sim: Odometry.
+		rammp::Odometry Sent{};
+		Sent.header.stamp = { 123, 456789 };
+		Sent.header.frame_id = "odom";
+		Sent.child_frame_id = "base_link";
+		Sent.pose.pose.position = { 1.5, -2.0, 0.25 };
+		Sent.pose.pose.orientation = { 0.0, 0.0, 0.38268343236, 0.92387953251 };
+		Sent.twist.twist.linear = { 0.4, 0.0, 0.0 };
+		Sent.twist.twist.angular = { 0.0, 0.0, -0.3 };
+		Sent.pose.covariance[0] = 0.01;
+		TestTrue(TEXT("peer adds an Odometry writer"), Peer.add_writer(rammp::kBaseOdom));
+		TArray<TArray<uint8>> OdomSamples;
+		const int32			  Sub = Endpoints.Subscribe(
+					  TEXT("rt/base/odom"), UTF8_TO_TCHAR(rammp::kBaseOdom.type), Qos, ERammsRtpsDelivery::EverySample, 64,
+					  [&OdomSamples](TConstArrayView<uint8> Bytes) { OdomSamples.Emplace(Bytes); }, Error);
+		TestTrue(FString::Printf(TEXT("sim subscribes to rt/base/odom (%s)"), *Error), Sub != 0);
+
+		// 2. Sim -> peer: JointState (the mirror).
+		FRammsRtpsTestJointState Joints;
+		Joints.Header.Stamp.Sec = 77;
+		Joints.Header.Stamp.NanoSec.Value = 4000000000ll; // above int32: a uint32 on the wire
+		Joints.Header.FrameId = TEXT("base_link");
+		Joints.Name = { TEXT("left_wheel"), TEXT("right_wheel") };
+		Joints.Position = { 1.25, -3.5 };
+		Joints.Velocity = { 0.5, 0.75 };
+		TArray<uint8> JointBytes;
+		TestTrue(TEXT("the JointState mirror encodes"), FRammsRtpsCdr::Encode(FRammsRtpsTestJointState::StaticStruct(), &Joints, ERammsRtpsCdrVersion::Xcdr1, JointBytes, &Error));
+		TestTrue(FString::Printf(TEXT("sim adds a JointState writer (%s)"), *Error),
+			Endpoints.AddWriter(TEXT("rt/base/joint_states"), UTF8_TO_TCHAR(rammp::kBaseJointStates.type), Qos, Error));
+		std::mutex		  PeerMutex;
+		rammp::JointState PeerJoints{};
+		std::atomic<int>  PeerJointCount{ 0 };
+		Peer.add_reader(rammp::kBaseJointStates, [&](const rammp::JointState& Msg) {
+			std::lock_guard<std::mutex> Lock(PeerMutex);
+			PeerJoints = Msg;
+			++PeerJointCount;
+		});
+
+		// 3. Peer serves Inc (sec + 1); the sim calls it.
+		TestTrue(TEXT("peer serves Inc"), Peer.add_service_server(TCHAR_TO_UTF8(IncService), TCHAR_TO_UTF8(TimeService), [](const uint8_t* Data, std::size_t Size, ramms_rtps::ServiceResponder Responder) {
+			int32  Sec = 0;
+			uint32 NanoSec = 0;
+			if (PeerReadTime(Data, Size, Sec, NanoSec))
+			{
+				const std::vector<uint8_t> Reply = PeerTime(Sec + 1, NanoSec);
+				Responder.reply(Reply.data(), Reply.size());
+			}
+		}));
+		bool	bCallDone = false;
+		bool	bCallOk = false;
+		int32	CallSec = 0;
+		FString CallError;
+		Endpoints.Call(IncService, TimeService, EncodeTime(41, 7), 10.0, [&](bool bReplyOk, TConstArrayView<uint8> Reply, const FString& Why) {
+			bCallDone = true;
+			bCallOk = bReplyOk;
+			CallError = Why;
+			FRammsRtpsTestTime T;
+			if (bReplyOk && FRammsRtpsCdr::Decode(FRammsRtpsTestTime::StaticStruct(), &T, Reply))
+			{
+				CallSec = T.Sec;
+			}
+		});
+
+		// 4. The sim serves Dec (sec - 1), answering through the deferred responder; the peer calls it.
+		const int32 ServerId = Endpoints.AddServiceServer(
+			DecService, TimeService, ERammsRtpsBand::Normal,
+			[&Endpoints](TConstArrayView<uint8> Request, FRammsRtpsResponder Responder) {
+				FRammsRtpsTestTime T;
+				if (FRammsRtpsCdr::Decode(FRammsRtpsTestTime::StaticStruct(), &T, Request))
+				{
+					Endpoints.Respond(Responder, EncodeTime(T.Sec - 1, T.NanoSec.Value));
+				}
+			},
+			Error);
+		TestTrue(FString::Printf(TEXT("sim serves Dec (%s)"), *Error), ServerId != 0);
+		std::shared_ptr<ramms_rtps::ServiceClient> PeerClient = Peer.add_service_client(TCHAR_TO_UTF8(DecService), TCHAR_TO_UTF8(TimeService));
+		TestTrue(TEXT("peer has a Dec client"), PeerClient != nullptr);
+		std::atomic<bool>  bPeerCalled{ false };
+		std::atomic<int32> PeerReplySec{ TNumericLimits<int32>::Min() };
+
+		const double Start = FPlatformTime::Seconds();
+		const double Deadline = Start + 20.0;
+		while (FPlatformTime::Seconds() < Deadline)
+		{
+			const double Now = FPlatformTime::Seconds();
+			Peer.publish(rammp::kBaseOdom, Sent);
+			Endpoints.Publish(TEXT("rt/base/joint_states"), JointBytes);
+			if (PeerClient && !bPeerCalled && PeerClient->server_count() > 0)
+			{
+				const std::vector<uint8_t> Request = PeerTime(100, 5);
+				bPeerCalled = PeerClient->call_async(
+					Request.data(), Request.size(), [&PeerReplySec](const uint8_t* Data, std::size_t Size) {
+						int32  Sec = 0;
+						uint32 NanoSec = 0;
+						if (PeerReadTime(Data, Size, Sec, NanoSec))
+						{
+							PeerReplySec = Sec;
+						}
+					},
+					nullptr);
+			}
+			Endpoints.Drain(Now - Start);
+			if (OdomSamples.Num() > 0 && PeerJointCount > 0 && bCallDone && PeerReplySec != TNumericLimits<int32>::Min())
+			{
+				break;
+			}
+			FPlatformProcess::Sleep(0.05f);
+		}
+
+		// 1.
+		if (TestTrue(TEXT("the sim received the peer's Odometry"), OdomSamples.Num() > 0))
+		{
+			FRammsRtpsTestOdometry Got;
+			TestTrue(FString::Printf(TEXT("it decodes as the mirror (%s)"), *Error), FRammsRtpsCdr::Decode(FRammsRtpsTestOdometry::StaticStruct(), &Got, OdomSamples.Last(), &Error));
+			TestEqual(TEXT("frame_id"), Got.Header.FrameId, FString(TEXT("odom")));
+			TestEqual(TEXT("child_frame_id"), Got.ChildFrameId, FString(TEXT("base_link")));
+			TestEqual(TEXT("stamp.nanosec"), Got.Header.Stamp.NanoSec.Value, static_cast<int64>(456789));
+			TestEqual(TEXT("position.x"), Got.Pose.Pose.Position.X, 1.5);
+			TestEqual(TEXT("orientation.w"), Got.Pose.Pose.Orientation.W, 0.92387953251);
+			TestEqual(TEXT("angular.z"), Got.Twist.Twist.Angular.Z, -0.3);
+			TestEqual(TEXT("covariance[0]"), Got.Pose.Covariance[0], 0.01);
+		}
+		// 2.
+		if (TestTrue(TEXT("the peer received the sim's JointState"), PeerJointCount > 0))
+		{
+			std::lock_guard<std::mutex> Lock(PeerMutex);
+			TestEqual(TEXT("names"), static_cast<int32>(PeerJoints.name.size()), 2);
+			TestTrue(TEXT("name[1]"), PeerJoints.name.size() == 2 && PeerJoints.name[1] == "right_wheel");
+			TestTrue(TEXT("position[1]"), PeerJoints.position.size() == 2 && PeerJoints.position[1] == -3.5);
+			TestEqual(TEXT("nanosec above int32"), static_cast<int64>(PeerJoints.header.stamp.nanosec), 4000000000ll);
+			TestTrue(TEXT("no effort"), PeerJoints.effort.empty());
+		}
+		// 3.
+		TestTrue(FString::Printf(TEXT("the sim's call of the peer's Inc was answered (%s)"), *CallError), bCallDone && bCallOk);
+		TestEqual(TEXT("Inc(41) = 42"), CallSec, 42);
+		// 4.
+		TestEqual(TEXT("the peer's call of the sim's Dec: Dec(100) = 99"), PeerReplySec.load(), 99);
+		bOk = !HasAnyErrors();
+	}
+	Peer.stop();
+	Sim.stop();
+	return bOk;
+}
+
+#endif

@@ -13,6 +13,7 @@
 	#pragma push_macro("ERROR")
 	#undef ERROR
 	#include "messages.hpp"
+	#include "ramms_rtps/cdr_stream.hpp"
 	#include "ramms_rtps/participant.hpp"
 	#pragma pop_macro("ERROR")
 #endif

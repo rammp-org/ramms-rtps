@@ -12,6 +12,7 @@ namespace ramms_rtps
 {
 	class Participant;
 }
+class FRammsRtpsEndpoints;
 
 /**
  * The simulator's RTPS participant: one per game instance, so one per PIE session. It starts
@@ -53,6 +54,10 @@ public:
 	 *  false after, so a component attached again does not add it twice. */
 	bool ClaimWriter(const FString& Topic);
 
+	/** The endpoints by topic and type name the publisher, subscriber and service components use, or nullptr when
+	 *  not running. Their samples, requests and replies are handed out at the start of each world tick. */
+	FRammsRtpsEndpoints* GetEndpoints() const;
+
 private:
 	/** The settings, with the command line's overrides applied. */
 	struct FResolved
@@ -68,11 +73,13 @@ private:
 
 	void Start(const FResolved& Config);
 	void Stop();
+	void OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaSeconds);
 
 	/** Shared, not unique: its deleter is captured where it is made (the .cpp, where the type is
 	 *  complete), so the generated code that sees only this header never needs the type. */
 	TSharedPtr<ramms_rtps::Participant> Participant;
-	TSet<FString>						Writers;
+	TSharedPtr<FRammsRtpsEndpoints>		Endpoints;
+	FDelegateHandle						WorldTickStartHandle;
 	int32								ActiveDomainId = -1;
 	bool								bPublishBaseTopics = true;
 	FString								StatusText = TEXT("RTPS: not started");

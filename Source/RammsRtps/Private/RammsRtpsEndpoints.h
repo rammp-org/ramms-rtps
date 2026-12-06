@@ -1,0 +1,68 @@
+// Copyright (c) 2026 RAMMP. MIT License.
+//
+// The participant's endpoints by topic and type name, for the components and Blueprint: writers, readers fanned out
+// to subscribers, service servers and calls. espp's threads only queue what arrives; Drain(), on the game thread at
+// the start of each world tick, hands it out. Owned by URammsRtpsSubsystem, from Start() to Stop().
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "RammsRtpsTypes.h"
+#include "Templates/UniquePtr.h"
+
+namespace ramms_rtps
+{
+	class Participant;
+}
+
+struct FRammsRtpsQos
+{
+	ERammsRtpsReliability Reliability = ERammsRtpsReliability::Reliable;
+	ERammsRtpsBand		  Band = ERammsRtpsBand::Normal;
+};
+
+class FRammsRtpsEndpoints
+{
+public:
+	/** A received sample, CDR-encapsulated (valid for the call). */
+	using FSampleHandler = TFunction<void(TConstArrayView<uint8> Bytes)>;
+	/** A service request, and the responder to answer it with (Respond), now or later. */
+	using FRequestHandler = TFunction<void(TConstArrayView<uint8> Request, FRammsRtpsResponder Responder)>;
+	/** A call's outcome: the reply, or why there is none. */
+	using FCallDone = TFunction<void(bool bOk, TConstArrayView<uint8> Reply, const FString& Error)>;
+
+	explicit FRammsRtpsEndpoints(ramms_rtps::Participant& InParticipant);
+	~FRammsRtpsEndpoints();
+
+	/** A writer for Topic of TypeName. True when there is one already of that type (shared by every publisher of the topic). */
+	bool AddWriter(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, FString& Error);
+	bool Publish(const FString& Topic, TConstArrayView<uint8> Bytes);
+	/** A writer the typed C++ path added (the base topics): true the first time. */
+	bool  ClaimTypedWriter(const FString& Topic);
+	int32 MatchedReaders(const FString& Topic) const;
+
+	/** Subscribe to Topic: one reader per topic, its samples handed to every subscription. Returns the subscription's id, or 0 (Error says why). */
+	int32 Subscribe(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, ERammsRtpsDelivery Delivery, int32 MaxPerFrame, FSampleHandler Handler, FString& Error);
+	/** Stop handing samples to the subscription. The reader stays until play ends. */
+	void  Unsubscribe(int32 Id);
+	int32 MatchedWriters(const FString& Topic) const;
+	/** Samples dropped for the subscription: past its per-frame limit, or (LatestOnly) superseded in the frame. */
+	int32 Dropped(int32 Id) const;
+
+	/** Serve Service. Returns the server's id, or 0. One server per service. */
+	int32 AddServiceServer(const FString& Service, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error);
+	/** Stop handing requests to the server: later requests go unanswered (the callers time out). */
+	void RemoveServiceServer(int32 Id);
+	/** Answer a request (once). False for an unknown or already answered responder. */
+	bool Respond(const FRammsRtpsResponder& Responder, TConstArrayView<uint8> Reply);
+
+	/** Call Service: waits for a server for up to TimeoutSeconds, then sends; Done runs on the game thread with the reply, or the reason there is none, within TimeoutSeconds. Returns the call's id. */
+	int64 Call(const FString& Service, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done);
+
+	/** Hand out what arrived since the last call, and time out calls. Game thread. */
+	void Drain(double NowSeconds);
+
+private:
+	struct FImpl;
+	TUniquePtr<FImpl> Impl;
+};

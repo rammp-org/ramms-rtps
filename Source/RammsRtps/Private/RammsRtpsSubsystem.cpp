@@ -3,8 +3,10 @@
 #include "RammsRtpsSubsystem.h"
 
 #include "Engine/Engine.h"
+#include "Engine/World.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "RammsRtpsEndpoints.h"
 #include "RammsRtpsNative.h"
 
 namespace
@@ -151,6 +153,8 @@ void URammsRtpsSubsystem::Start(const FResolved& Config)
 	}
 	ActiveDomainId = Config.DomainId;
 	bPublishBaseTopics = Config.bPublishBaseTopics;
+	Endpoints = MakeShared<FRammsRtpsEndpoints>(*Participant);
+	WorldTickStartHandle = FWorldDelegates::OnWorldTickStart.AddUObject(this, &URammsRtpsSubsystem::OnWorldTickStart);
 	const FString Interface = Config.InterfaceAddress.IsEmpty() ? TEXT("auto") : Config.InterfaceAddress;
 	StatusText = FString::Printf(TEXT("RTPS: running on domain %d (interface %s)"), ActiveDomainId, *Interface);
 	UE_LOG(LogRammsRtps, Log, TEXT("%s"), *StatusText);
@@ -162,6 +166,13 @@ void URammsRtpsSubsystem::Start(const FResolved& Config)
 
 void URammsRtpsSubsystem::Stop()
 {
+	if (WorldTickStartHandle.IsValid())
+	{
+		FWorldDelegates::OnWorldTickStart.Remove(WorldTickStartHandle);
+		WorldTickStartHandle.Reset();
+	}
+	// Before the participant: pending calls are told RTPS stopped, and what espp still delivers while it stops is dropped.
+	Endpoints.Reset();
 #if RAMMS_RTPS_WITH_NATIVE
 	if (Participant)
 	{
@@ -174,7 +185,6 @@ void URammsRtpsSubsystem::Stop()
 	{
 		GEngine->RemoveOnScreenDebugMessage(DomainZeroMessageKey);
 	}
-	Writers.Reset();
 	ActiveDomainId = -1;
 	StatusText = TEXT("RTPS: stopped");
 }
@@ -195,7 +205,19 @@ ramms_rtps::Participant* URammsRtpsSubsystem::GetParticipant() const
 
 bool URammsRtpsSubsystem::ClaimWriter(const FString& Topic)
 {
-	bool bAlreadyClaimed = false;
-	Writers.Add(Topic, &bAlreadyClaimed);
-	return !bAlreadyClaimed;
+	return Endpoints.IsValid() && Endpoints->ClaimTypedWriter(Topic);
+}
+
+FRammsRtpsEndpoints* URammsRtpsSubsystem::GetEndpoints() const
+{
+	return IsRunning() ? Endpoints.Get() : nullptr;
+}
+
+void URammsRtpsSubsystem::OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaSeconds)
+{
+	// Every world ticks through here (the editor's too): drain once per tick of this game instance's world.
+	if (Endpoints.IsValid() && World && World->GetGameInstance() == GetGameInstance())
+	{
+		Endpoints->Drain(World->GetRealTimeSeconds());
+	}
 }

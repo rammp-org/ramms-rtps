@@ -1,0 +1,508 @@
+// Copyright (c) 2026 RAMMP. MIT License.
+
+#include "RammsRtpsEndpoints.h"
+
+#include "Containers/Queue.h"
+#include "RammsRtpsNative.h"
+
+#include <atomic>
+
+#if RAMMS_RTPS_WITH_NATIVE
+
+namespace
+{
+	ramms_rtps::EndpointOptions ToOptions(const FRammsRtpsQos& Qos)
+	{
+		ramms_rtps::EndpointOptions Options;
+		Options.reliability = Qos.Reliability == ERammsRtpsReliability::Reliable ? ramms_rtps::Reliability::Reliable : ramms_rtps::Reliability::BestEffort;
+		Options.band = static_cast<ramms_rtps::Band>(static_cast<uint8>(Qos.Band));
+		return Options;
+	}
+
+	/** What espp's threads hand to the game thread. */
+	struct FInbound
+	{
+		enum class EKind : uint8
+		{
+			Sample,
+			Request,
+			Reply,
+			Abandon,
+		};
+		EKind									 Kind = EKind::Sample;
+		int32									 Key = 0; // reader or server
+		int64									 CallId = 0;
+		TArray<uint8>							 Bytes;
+		TSharedPtr<ramms_rtps::ServiceResponder> Responder;
+	};
+
+	/** Shared with the callbacks, which may outlive the endpoints (espp stops after them): closing it drops what still comes. */
+	struct FInbox
+	{
+		// Samples waiting for the next drain, at most: a flood between two frames is cut here, not in memory.
+		static constexpr int32 MaxPending = 20000;
+
+		TQueue<FInbound, EQueueMode::Mpsc> Queue;
+		std::atomic<int32>				   Pending{ 0 };
+		std::atomic<int32>				   Overflowed{ 0 };
+		std::atomic<bool>				   bOpen{ true };
+
+		void Push(FInbound&& Item)
+		{
+			if (!bOpen.load(std::memory_order_acquire))
+			{
+				return;
+			}
+			if (Pending.fetch_add(1, std::memory_order_relaxed) >= MaxPending)
+			{
+				Pending.fetch_sub(1, std::memory_order_relaxed);
+				Overflowed.fetch_add(1, std::memory_order_relaxed);
+				return;
+			}
+			Queue.Enqueue(MoveTemp(Item));
+		}
+	};
+} // namespace
+
+struct FRammsRtpsEndpoints::FImpl
+{
+	explicit FImpl(ramms_rtps::Participant& InParticipant)
+		: Participant(InParticipant)
+		, Inbox(MakeShared<FInbox, ESPMode::ThreadSafe>())
+	{
+	}
+
+	ramms_rtps::Participant&				Participant;
+	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox;
+
+	/** Writers by topic; the type name ("" for a typed writer of the base topics). */
+	TMap<FString, FString> Writers;
+
+	struct FSubscription
+	{
+		FString			   Topic;
+		ERammsRtpsDelivery Delivery = ERammsRtpsDelivery::EverySample;
+		int32			   MaxPerFrame = 16;
+		FSampleHandler	   Handler;
+		int32			   Dropped = 0;
+	};
+	struct FReader
+	{
+		FString TypeName;
+		int32	Key = 0;
+	};
+	TMap<FString, FReader>	   Readers;
+	TMap<int32, FString>	   ReaderTopics; // key -> topic
+	TMap<int32, FSubscription> Subscriptions;
+	int32					   NextKey = 1;
+
+	struct FServer
+	{
+		FString			Service;
+		FRequestHandler Handler;
+	};
+	TMap<int32, FServer>								  Servers;
+	TSet<FString>										  ServedServices;
+	TMap<int64, TSharedPtr<ramms_rtps::ServiceResponder>> Responders;
+	int64												  NextResponder = 1;
+
+	TMap<FString, std::shared_ptr<ramms_rtps::ServiceClient>> Clients; // by service + "|" + type
+	struct FCall
+	{
+		std::shared_ptr<ramms_rtps::ServiceClient> Client;
+		FString									   Service;
+		TArray<uint8>							   Request;
+		double									   Deadline = 0.0; // set at the first drain
+		double									   TimeoutSeconds = 5.0;
+		bool									   bSent = false;
+		FCallDone								   Done;
+	};
+	TMap<int64, FCall> Calls;
+	int64			   NextCall = 1;
+
+	void Finish(int64 CallId, bool bOk, TConstArrayView<uint8> Reply, const FString& Error)
+	{
+		FCall Call;
+		if (!Calls.RemoveAndCopyValue(CallId, Call))
+		{
+			return; // already finished (timed out, then answered)
+		}
+		if (Call.Done)
+		{
+			Call.Done(bOk, Reply, Error);
+		}
+	}
+};
+
+FRammsRtpsEndpoints::FRammsRtpsEndpoints(ramms_rtps::Participant& InParticipant)
+	: Impl(MakeUnique<FImpl>(InParticipant))
+{
+}
+
+FRammsRtpsEndpoints::~FRammsRtpsEndpoints()
+{
+	Impl->Inbox->bOpen.store(false, std::memory_order_release);
+	// Calls still pending end with play: tell their owners.
+	TArray<int64> Pending;
+	Impl->Calls.GetKeys(Pending);
+	for (const int64 Id : Pending)
+	{
+		Impl->Finish(Id, false, {}, TEXT("RTPS stopped"));
+	}
+}
+
+bool FRammsRtpsEndpoints::AddWriter(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, FString& Error)
+{
+	if (const FString* Existing = Impl->Writers.Find(Topic))
+	{
+		if (Existing->IsEmpty())
+		{
+			Error = FString::Printf(TEXT("%s is published by the robot's base topics"), *Topic);
+			return false;
+		}
+		if (*Existing != TypeName)
+		{
+			Error = FString::Printf(TEXT("%s already has a writer of type %s"), *Topic, **Existing);
+			return false;
+		}
+		return true;
+	}
+	if (!Impl->Participant.add_writer(TCHAR_TO_UTF8(*Topic), TCHAR_TO_UTF8(*TypeName), ToOptions(Qos)))
+	{
+		Error = FString::Printf(TEXT("the participant refused a writer for %s (%s): see the log"), *Topic, *TypeName);
+		return false;
+	}
+	Impl->Writers.Add(Topic, TypeName);
+	return true;
+}
+
+bool FRammsRtpsEndpoints::Publish(const FString& Topic, TConstArrayView<uint8> Bytes)
+{
+	return Impl->Participant.publish(std::string(TCHAR_TO_UTF8(*Topic)), Bytes.GetData(), static_cast<std::size_t>(Bytes.Num()));
+}
+
+bool FRammsRtpsEndpoints::ClaimTypedWriter(const FString& Topic)
+{
+	if (Impl->Writers.Contains(Topic))
+	{
+		return false;
+	}
+	Impl->Writers.Add(Topic, FString());
+	return true;
+}
+
+int32 FRammsRtpsEndpoints::MatchedReaders(const FString& Topic) const
+{
+	return static_cast<int32>(Impl->Participant.matched_readers(TCHAR_TO_UTF8(*Topic)));
+}
+
+int32 FRammsRtpsEndpoints::Subscribe(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, ERammsRtpsDelivery Delivery, int32 MaxPerFrame, FSampleHandler Handler,
+	FString& Error)
+{
+	FImpl::FReader* Reader = Impl->Readers.Find(Topic);
+	if (Reader && Reader->TypeName != TypeName)
+	{
+		Error = FString::Printf(TEXT("%s is already read as %s"), *Topic, *Reader->TypeName);
+		return 0;
+	}
+	if (!Reader)
+	{
+		const int32 Key = Impl->NextKey++;
+		// The callback keeps the inbox alive: espp may still call it while the participant stops, after the endpoints are gone.
+		TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = Impl->Inbox;
+		auto									OnSample = [Inbox, Key](const uint8_t* Data, std::size_t Size) {
+			   FInbound Item;
+			   Item.Kind = FInbound::EKind::Sample;
+			   Item.Key = Key;
+			   Item.Bytes.Append(Data, static_cast<int32>(Size));
+			   Inbox->Push(MoveTemp(Item));
+		};
+		if (!Impl->Participant.add_reader(TCHAR_TO_UTF8(*Topic), TCHAR_TO_UTF8(*TypeName), std::move(OnSample), ToOptions(Qos)))
+		{
+			Error = FString::Printf(TEXT("the participant refused a reader for %s (%s): see the log"), *Topic, *TypeName);
+			return 0;
+		}
+		Reader = &Impl->Readers.Add(Topic, { TypeName, Key });
+		Impl->ReaderTopics.Add(Key, Topic);
+	}
+	const int32			  Id = Impl->NextKey++;
+	FImpl::FSubscription& Sub = Impl->Subscriptions.Add(Id);
+	Sub.Topic = Topic;
+	Sub.Delivery = Delivery;
+	Sub.MaxPerFrame = FMath::Max(1, MaxPerFrame);
+	Sub.Handler = MoveTemp(Handler);
+	return Id;
+}
+
+void FRammsRtpsEndpoints::Unsubscribe(int32 Id)
+{
+	Impl->Subscriptions.Remove(Id);
+}
+
+int32 FRammsRtpsEndpoints::MatchedWriters(const FString& Topic) const
+{
+	return static_cast<int32>(Impl->Participant.matched_writers(TCHAR_TO_UTF8(*Topic)));
+}
+
+int32 FRammsRtpsEndpoints::Dropped(int32 Id) const
+{
+	const FImpl::FSubscription* Sub = Impl->Subscriptions.Find(Id);
+	return Sub ? Sub->Dropped : 0;
+}
+
+int32 FRammsRtpsEndpoints::AddServiceServer(const FString& Service, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error)
+{
+	if (Impl->ServedServices.Contains(Service))
+	{
+		Error = FString::Printf(TEXT("%s already has a server in this simulator"), *Service);
+		return 0;
+	}
+	const int32								Key = Impl->NextKey++;
+	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = Impl->Inbox;
+	auto									OnRequest = [Inbox, Key](const uint8_t* Data, std::size_t Size, ramms_rtps::ServiceResponder Responder) {
+		   FInbound Item;
+		   Item.Kind = FInbound::EKind::Request;
+		   Item.Key = Key;
+		   Item.Bytes.Append(Data, static_cast<int32>(Size));
+		   Item.Responder = MakeShared<ramms_rtps::ServiceResponder>(std::move(Responder));
+		   Inbox->Push(MoveTemp(Item));
+	};
+	ramms_rtps::ServiceOptions Options;
+	Options.band = static_cast<ramms_rtps::Band>(static_cast<uint8>(Band));
+	if (!Impl->Participant.add_service_server(TCHAR_TO_UTF8(*Service), TCHAR_TO_UTF8(*TypeName), std::move(OnRequest), Options))
+	{
+		Error = FString::Printf(TEXT("the participant refused a server for %s (%s): see the log"), *Service, *TypeName);
+		return 0;
+	}
+	Impl->ServedServices.Add(Service);
+	Impl->Servers.Add(Key, { Service, MoveTemp(Handler) });
+	return Key;
+}
+
+void FRammsRtpsEndpoints::RemoveServiceServer(int32 Id)
+{
+	if (FImpl::FServer* Server = Impl->Servers.Find(Id))
+	{
+		Server->Handler = nullptr; // the engine's server stays until play ends; its requests go unanswered
+	}
+}
+
+bool FRammsRtpsEndpoints::Respond(const FRammsRtpsResponder& Responder, TConstArrayView<uint8> Reply)
+{
+	TSharedPtr<ramms_rtps::ServiceResponder> Native;
+	if (!Impl->Responders.RemoveAndCopyValue(Responder.Id, Native) || !Native.IsValid())
+	{
+		return false;
+	}
+	Native->reply(Reply.GetData(), static_cast<std::size_t>(Reply.Num()));
+	return true;
+}
+
+int64 FRammsRtpsEndpoints::Call(const FString& Service, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done)
+{
+	const FString								ClientKey = Service + TEXT("|") + TypeName;
+	std::shared_ptr<ramms_rtps::ServiceClient>* Client = Impl->Clients.Find(ClientKey);
+	if (!Client)
+	{
+		ramms_rtps::ServiceOptions Options;
+		Options.request_timeout_ms = static_cast<uint32_t>(FMath::Clamp(TimeoutSeconds, 0.1, 3600.0) * 1000.0);
+		auto Created = Impl->Participant.add_service_client(TCHAR_TO_UTF8(*Service), TCHAR_TO_UTF8(*TypeName), Options);
+		if (!Created)
+		{
+			if (Done)
+			{
+				Done(false, {}, FString::Printf(TEXT("the participant refused a client for %s (%s): see the log"), *Service, *TypeName));
+			}
+			return 0;
+		}
+		Client = &Impl->Clients.Add(ClientKey, std::move(Created));
+	}
+	const int64	  Id = Impl->NextCall++;
+	FImpl::FCall& Call = Impl->Calls.Add(Id);
+	Call.Client = *Client;
+	Call.Service = Service;
+	Call.Request = MoveTemp(Request);
+	Call.TimeoutSeconds = FMath::Max(0.0, TimeoutSeconds);
+	Call.Done = MoveTemp(Done);
+	return Id;
+}
+
+void FRammsRtpsEndpoints::Drain(double NowSeconds)
+{
+	FImpl&									I = *Impl;
+	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = I.Inbox;
+
+	// Samples are grouped per reader, so each subscription sees this frame's in order and its limit applies to them.
+	TMap<int32, TArray<TArray<uint8>>> Samples;
+	FInbound						   Item;
+	while (Inbox->Queue.Dequeue(Item))
+	{
+		Inbox->Pending.fetch_sub(1, std::memory_order_relaxed);
+		switch (Item.Kind)
+		{
+			case FInbound::EKind::Sample:
+				Samples.FindOrAdd(Item.Key).Add(MoveTemp(Item.Bytes));
+				break;
+			case FInbound::EKind::Request:
+			{
+				const FImpl::FServer* Server = I.Servers.Find(Item.Key);
+				if (Server && Server->Handler)
+				{
+					const int64 ResponderId = I.NextResponder++;
+					I.Responders.Add(ResponderId, Item.Responder);
+					FRammsRtpsResponder Responder;
+					Responder.Id = ResponderId;
+					const FRequestHandler Handler = Server->Handler; // the handler may add or remove servers
+					Handler(Item.Bytes, Responder);
+				}
+				break;
+			}
+			case FInbound::EKind::Reply:
+				I.Finish(Item.CallId, true, Item.Bytes, FString());
+				break;
+			case FInbound::EKind::Abandon:
+				I.Finish(Item.CallId, false, {}, TEXT("the request was given up on (no reply in time)"));
+				break;
+		}
+	}
+	if (const int32 Overflowed = Inbox->Overflowed.exchange(0); Overflowed > 0)
+	{
+		UE_LOG(LogRammsRtps, Warning, TEXT("RTPS: %d samples dropped: more than %d arrived between two frames"), Overflowed, FInbox::MaxPending);
+	}
+
+	for (TPair<int32, TArray<TArray<uint8>>>& Arrived : Samples)
+	{
+		const FString* Topic = I.ReaderTopics.Find(Arrived.Key);
+		if (!Topic)
+		{
+			continue;
+		}
+		TArray<int32> Ids;
+		for (const TPair<int32, FImpl::FSubscription>& Sub : I.Subscriptions)
+		{
+			if (Sub.Value.Topic == *Topic)
+			{
+				Ids.Add(Sub.Key);
+			}
+		}
+		const TArray<TArray<uint8>>& List = Arrived.Value;
+		for (const int32 Id : Ids)
+		{
+			FImpl::FSubscription* Sub = I.Subscriptions.Find(Id);
+			if (!Sub || !Sub->Handler)
+			{
+				continue;
+			}
+			const int32 Keep = Sub->Delivery == ERammsRtpsDelivery::LatestOnly ? 1 : Sub->MaxPerFrame;
+			const int32 First = FMath::Max(0, List.Num() - Keep);
+			Sub->Dropped += First;
+			const FSampleHandler Handler = Sub->Handler; // a handler may unsubscribe itself
+			for (int32 Index = First; Index < List.Num(); ++Index)
+			{
+				Handler(List[Index]);
+			}
+		}
+	}
+
+	// Calls: send once a server is matched; time out the rest.
+	TArray<int64> CallIds;
+	I.Calls.GetKeys(CallIds);
+	for (const int64 Id : CallIds)
+	{
+		FImpl::FCall* Call = I.Calls.Find(Id);
+		if (!Call)
+		{
+			continue;
+		}
+		if (Call->Deadline <= 0.0)
+		{
+			Call->Deadline = NowSeconds + Call->TimeoutSeconds;
+		}
+		if (!Call->bSent && Call->Client && Call->Client->server_count() > 0)
+		{
+			auto OnReply = [Inbox, Id](const uint8_t* Data, std::size_t Size) {
+				FInbound Reply;
+				Reply.Kind = FInbound::EKind::Reply;
+				Reply.CallId = Id;
+				Reply.Bytes.Append(Data, static_cast<int32>(Size));
+				Inbox->Push(MoveTemp(Reply));
+			};
+			auto OnAbandon = [Inbox, Id]() {
+				FInbound Abandon;
+				Abandon.Kind = FInbound::EKind::Abandon;
+				Abandon.CallId = Id;
+				Inbox->Push(MoveTemp(Abandon));
+			};
+			if (Call->Client->call_async(Call->Request.GetData(), static_cast<std::size_t>(Call->Request.Num()), std::move(OnReply), std::move(OnAbandon)))
+			{
+				Call->bSent = true;
+			}
+		}
+		if (NowSeconds >= Call->Deadline)
+		{
+			const FString Why = Call->bSent ? FString::Printf(TEXT("no reply from %s within %.1f s"), *Call->Service, Call->TimeoutSeconds)
+											: FString::Printf(TEXT("no server for %s within %.1f s"), *Call->Service, Call->TimeoutSeconds);
+			I.Finish(Id, false, {}, Why);
+		}
+	}
+}
+
+#else // RAMMS_RTPS_WITH_NATIVE
+
+struct FRammsRtpsEndpoints::FImpl
+{
+};
+FRammsRtpsEndpoints::FRammsRtpsEndpoints(ramms_rtps::Participant&) {}
+FRammsRtpsEndpoints::~FRammsRtpsEndpoints() = default;
+bool FRammsRtpsEndpoints::AddWriter(const FString&, const FString&, const FRammsRtpsQos&, FString& Error)
+{
+	Error = TEXT("RTPS is compiled out");
+	return false;
+}
+bool FRammsRtpsEndpoints::Publish(const FString&, TConstArrayView<uint8>)
+{
+	return false;
+}
+bool FRammsRtpsEndpoints::ClaimTypedWriter(const FString&)
+{
+	return false;
+}
+int32 FRammsRtpsEndpoints::MatchedReaders(const FString&) const
+{
+	return 0;
+}
+int32 FRammsRtpsEndpoints::Subscribe(const FString&, const FString&, const FRammsRtpsQos&, ERammsRtpsDelivery, int32, FSampleHandler, FString& Error)
+{
+	Error = TEXT("RTPS is compiled out");
+	return 0;
+}
+void  FRammsRtpsEndpoints::Unsubscribe(int32) {}
+int32 FRammsRtpsEndpoints::MatchedWriters(const FString&) const
+{
+	return 0;
+}
+int32 FRammsRtpsEndpoints::Dropped(int32) const
+{
+	return 0;
+}
+int32 FRammsRtpsEndpoints::AddServiceServer(const FString&, const FString&, ERammsRtpsBand, FRequestHandler, FString& Error)
+{
+	Error = TEXT("RTPS is compiled out");
+	return 0;
+}
+void FRammsRtpsEndpoints::RemoveServiceServer(int32) {}
+bool FRammsRtpsEndpoints::Respond(const FRammsRtpsResponder&, TConstArrayView<uint8>)
+{
+	return false;
+}
+int64 FRammsRtpsEndpoints::Call(const FString&, const FString&, TArray<uint8>, double, FCallDone Done)
+{
+	if (Done)
+	{
+		Done(false, {}, TEXT("RTPS is compiled out"));
+	}
+	return 0;
+}
+void FRammsRtpsEndpoints::Drain(double) {}
+
+#endif // RAMMS_RTPS_WITH_NATIVE
