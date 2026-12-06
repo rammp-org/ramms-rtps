@@ -44,7 +44,12 @@ Known gaps:
    - Without it the plugin still compiles, but the participant never starts.
    - With a stale install (other pinned commits, or an edited facade) the Unreal build stops and says so.
 
-2. Turn it on: **Project Settings > Plugins > RAMMS RTPS > Enabled**, or `-RammsRtps` on the
+2. Rebuild the Unreal target (RammsEditor, or whichever you run) and restart the editor. A target
+   built before step 1 has RTPS compiled out. The rebuild compiles it back in, since the build
+   re-reads the install when `install/Win64/INSTALLED.txt` appears or changes. The restart loads
+   the rebuilt module.
+
+3. Turn it on: **Project Settings > Plugins > RAMMS RTPS > Enabled**, or `-RammsRtps` on the
    command line. It is off by default: it announces the simulator on the network.
 
 ## Settings
