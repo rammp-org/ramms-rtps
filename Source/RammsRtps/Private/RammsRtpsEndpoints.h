@@ -37,7 +37,7 @@ public:
 	~FRammsRtpsEndpoints();
 
 	/** A writer for Topic of TypeName. True when there is one already of that type and QoS (shared by every publisher
-	 *  component of the topic); false (Error says why) for another type or QoS, or a topic the base topics publish. */
+	 *  component of the topic); false (Error says why) for another type or QoS, or a topic the typed C++ path has. */
 	bool AddWriter(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, FString& Error);
 	bool Publish(const FString& Topic, TConstArrayView<uint8> Bytes);
 	/** Claim Topic's writer for the typed C++ path (reliable, normal band). A topic belongs to the typed path or to

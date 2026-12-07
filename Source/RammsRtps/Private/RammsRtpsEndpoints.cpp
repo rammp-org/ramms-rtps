@@ -111,7 +111,7 @@ struct FRammsRtpsEndpoints::FImpl
 	ramms_rtps::Participant&				Participant;
 	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox;
 
-	/** Writers by topic: their type and QoS, and whether the typed C++ path (the base topics) owns them. */
+	/** Writers by topic: their type and QoS, and whether the typed C++ path (ClaimTypedWriter) owns them. */
 	struct FWriter
 	{
 		FString		  TypeName;
@@ -223,7 +223,7 @@ bool FRammsRtpsEndpoints::AddWriter(const FString& Topic, const FString& TypeNam
 	{
 		if (Existing->bTyped)
 		{
-			Error = FString::Printf(TEXT("%s is published by the robot's base topics"), *Topic);
+			Error = FString::Printf(TEXT("%s is claimed by the typed C++ path (URammsRtpsSubsystem::ClaimWriter)"), *Topic);
 			return false;
 		}
 		if (Existing->TypeName != TypeName)

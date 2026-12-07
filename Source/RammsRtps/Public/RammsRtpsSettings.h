@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "RammsRtpsInterfaceProfile.h"
 #include "RammsRtpsSettings.generated.h"
 
 /** What happens when the participant would join DDS domain 0, the domain the real robots use. */
@@ -56,9 +57,14 @@ public:
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "RTPS")
 	ERammsRtpsDomainZeroPolicy DomainZeroPolicy = ERammsRtpsDomainZeroPolicy::Warn;
 
-	/** Publish the possessed robot's base topics (rt/base/imu, rt/base/odom, rt/tf), as the real robot's MIB
-	 *  does: give it a URammsRtpsBaseTopicsComponent. A component placed on a robot by hand is not governed by this
-	 *  setting. */
+	/** Give the possessed robot its RTPS interface (Robot Profile): by default its base topics (rt/base/odom, rt/tf,
+	 *  rt/base/imu), as the real robot's MIB publishes them. An RTPS Interface component placed on a robot by hand is
+	 *  not governed by this setting. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "Robot")
 	bool bPublishBaseTopics = true;
+
+	/** The possessed robot's RTPS interface. Empty: the built-in RAMMP base (odometry, TF, IMU at 50 Hz). A robot with
+	 *  an RTPS Interface component of its own keeps that one. */
+	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "Robot")
+	TSoftObjectPtr<URammsRtpsInterfaceProfile> RobotProfile;
 };
