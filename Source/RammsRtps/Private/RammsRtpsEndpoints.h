@@ -19,6 +19,8 @@ struct FRammsRtpsQos
 {
 	ERammsRtpsReliability Reliability = ERammsRtpsReliability::Reliable;
 	ERammsRtpsBand		  Band = ERammsRtpsBand::Normal;
+
+	bool operator==(const FRammsRtpsQos& Other) const { return Reliability == Other.Reliability && Band == Other.Band; }
 };
 
 class FRammsRtpsEndpoints
@@ -34,14 +36,19 @@ public:
 	explicit FRammsRtpsEndpoints(ramms_rtps::Participant& InParticipant);
 	~FRammsRtpsEndpoints();
 
-	/** A writer for Topic of TypeName. True when there is one already of that type (shared by every publisher of the topic). */
+	/** A writer for Topic of TypeName. True when there is one already of that type and QoS (shared by every publisher
+	 *  component of the topic); false (Error says why) for another type or QoS, or a topic the base topics publish. */
 	bool AddWriter(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, FString& Error);
 	bool Publish(const FString& Topic, TConstArrayView<uint8> Bytes);
-	/** A writer the typed C++ path added (the base topics): true the first time. */
-	bool  ClaimTypedWriter(const FString& Topic);
+	/** Claim Topic's writer for the typed C++ path (reliable, normal band). A topic belongs to the typed path or to
+	 *  publisher components, never both. */
+	ERammsRtpsWriterClaim ClaimTypedWriter(const FString& Topic, const FString& TypeName, FString& Error);
+	/** Give back a New claim whose writer the participant refused. */
+	void  ReleaseTypedWriter(const FString& Topic);
 	int32 MatchedReaders(const FString& Topic) const;
 
-	/** Subscribe to Topic: one reader per topic, its samples handed to every subscription. Returns the subscription's id, or 0 (Error says why). */
+	/** Subscribe to Topic: one reader per topic, its samples handed to every subscription (which must agree on its type
+	 *  and QoS). Returns the subscription's id, or 0 (Error says why). */
 	int32 Subscribe(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, ERammsRtpsDelivery Delivery, int32 MaxPerFrame, FSampleHandler Handler, FString& Error);
 	/** Stop handing samples to the subscription. The reader stays until play ends. */
 	void  Unsubscribe(int32 Id);
@@ -53,14 +60,21 @@ public:
 	int32 AddServiceServer(const FString& Service, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error);
 	/** Stop handing requests to the server: later requests go unanswered (the callers time out). */
 	void RemoveServiceServer(int32 Id);
-	/** Answer a request (once). False for an unknown or already answered responder. */
+	/** Answer a request (once). False for an unknown or already answered responder (one from an earlier play included:
+	 *  responder ids are unique across the process). */
 	bool Respond(const FRammsRtpsResponder& Responder, TConstArrayView<uint8> Reply);
+	/** Drop a request without answering it (it did not decode): the caller times out. */
+	void Discard(const FRammsRtpsResponder& Responder);
 
-	/** Call Service: waits for a server for up to TimeoutSeconds, then sends; Done runs on the game thread with the reply, or the reason there is none, within TimeoutSeconds. Returns the call's id. */
+	/** Call Service: waits for a server for up to TimeoutSeconds, then sends (never after that); Done runs on the game
+	 *  thread with the reply, or the reason there is none, within TimeoutSeconds. Returns the call's id. */
 	int64 Call(const FString& Service, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done);
 
-	/** Hand out what arrived since the last call, and time out calls. Game thread. */
+	/** Hand out what arrived since the last call (at most MaxDrainPerCall items: the rest wait for the next), and time
+	 *  out calls. NowSeconds: a monotonic clock (FPlatformTime::Seconds). Game thread. */
 	void Drain(double NowSeconds);
+
+	static constexpr int32 MaxDrainPerCall = 20000;
 
 private:
 	struct FImpl;

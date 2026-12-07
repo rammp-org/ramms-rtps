@@ -96,6 +96,11 @@ void URammsRtpsServiceServerComponent::OnRequestBytes(TConstArrayView<uint8> Byt
 	FString Error;
 	if (!FRammsRtpsCdr::Decode(RequestType, Request.GetMutableMemory(), Bytes, &Error))
 	{
+		// Nobody can answer it: drop its responder now rather than hold it until play ends.
+		if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
+		{
+			Endpoints->Discard(Responder);
+		}
 		Fail(FString::Printf(TEXT("a request to %s did not decode as %s: %s (left unanswered)"), *Service, *RequestType->GetName(), *Error));
 		return;
 	}
@@ -109,6 +114,10 @@ bool URammsRtpsServiceServerComponent::RespondStruct(FRammsRtpsResponder Respond
 	if (!Endpoints || !Responder.IsValid())
 	{
 		return Fail(TEXT("no request to answer (RTPS off, or an empty responder)"));
+	}
+	if (ServerId == 0)
+	{
+		return Fail(TEXT("this server is not in play (it answers only while it serves)"));
 	}
 	if (!Struct || !Data || !ResponseType || (Struct != ResponseType && !Struct->IsChildOf(ResponseType)))
 	{

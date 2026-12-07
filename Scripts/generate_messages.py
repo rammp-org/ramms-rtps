@@ -82,6 +82,11 @@ def enum_name(cpp: str) -> str:
     return "ERammp" + short(cpp)
 
 
+def message_types(m: dict) -> list[str]:
+    """A message's distinct DDS type names, in topic order."""
+    return list(dict.fromkeys(t["dds_type"] for t in m["topics"]))
+
+
 def member(name: str) -> str:
     return name + "_" if name in RESERVED_MEMBERS else name
 
@@ -160,8 +165,13 @@ class Generator:
             doc = [cpp]
             if cpp in messages:
                 m = messages[cpp]
-                doc.append(f"DDS type {m['dds_type']}")
-                doc.append("topic " + ", ".join(m["topics"]) if len(m["topics"]) <= 2 else f"topics {m['topics'][0]} and {len(m['topics']) - 1} more")
+                types = message_types(m)
+                names = [t["name"] for t in m["topics"]]
+                if len(types) == 1:
+                    doc.append(f"DDS type {types[0]}")
+                else:
+                    doc.append("DDS type per topic: " + ", ".join(f"{t['name']} {t['dds_type']}" for t in m["topics"]))
+                doc.append("topic " + ", ".join(names) if len(names) <= 2 else f"topics {names[0]} and {len(names) - 1} more")
             if cpp in services_by_type:
                 role, svc = services_by_type[cpp]
                 doc.append(f"the {role} of service {svc['name']} ({svc['dds_type']})")
@@ -234,8 +244,15 @@ class Generator:
             out.extend(lines)
         out.append("")
         for m in self.schema["messages"]:
-            topic = m["topics"][0] if len(m["topics"]) == 1 else ""
-            out.append(f'\tFRammsRtpsMessageTypes::Register({struct_name(m["cpp"])}::StaticStruct(), TEXT("{m["dds_type"]}"), TEXT("{topic}"));')
+            # One type name for the struct when its topics agree; a message whose topics differ (SeatCommand's legacy
+            # and ROS topics) resolves by topic only.
+            types = message_types(m)
+            type_name = types[0] if len(types) == 1 else ""
+            topic = m["topics"][0]["name"] if len(m["topics"]) == 1 else ""
+            name = struct_name(m["cpp"])
+            out.append(f'\tFRammsRtpsMessageTypes::Register({name}::StaticStruct(), TEXT("{type_name}"), TEXT("{topic}"));')
+            for t in m["topics"]:
+                out.append(f'\tFRammsRtpsMessageTypes::RegisterTopic({name}::StaticStruct(), TEXT("{t["name"]}"), TEXT("{t["dds_type"]}"));')
         out.append("")
         for s in self.schema["services"]:
             out.append(

@@ -36,6 +36,9 @@ namespace
 		TSharedPtr<ramms_rtps::ServiceResponder> Responder;
 	};
 
+	/** Responder ids, unique across the process (every play): see Drain. */
+	std::atomic<int64> GNextResponderId{ 1 };
+
 	/** Shared with the callbacks, which may outlive the endpoints (espp stops after them): closing it drops what still comes. */
 	struct FInbox
 	{
@@ -75,8 +78,14 @@ struct FRammsRtpsEndpoints::FImpl
 	ramms_rtps::Participant&				Participant;
 	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox;
 
-	/** Writers by topic; the type name ("" for a typed writer of the base topics). */
-	TMap<FString, FString> Writers;
+	/** Writers by topic: their type and QoS, and whether the typed C++ path (the base topics) owns them. */
+	struct FWriter
+	{
+		FString		  TypeName;
+		FRammsRtpsQos Qos;
+		bool		  bTyped = false;
+	};
+	TMap<FString, FWriter> Writers;
 
 	struct FSubscription
 	{
@@ -88,8 +97,9 @@ struct FRammsRtpsEndpoints::FImpl
 	};
 	struct FReader
 	{
-		FString TypeName;
-		int32	Key = 0;
+		FString		  TypeName;
+		FRammsRtpsQos Qos;
+		int32		  Key = 0;
 	};
 	TMap<FString, FReader>	   Readers;
 	TMap<int32, FString>	   ReaderTopics; // key -> topic
@@ -104,9 +114,10 @@ struct FRammsRtpsEndpoints::FImpl
 	TMap<int32, FServer>								  Servers;
 	TSet<FString>										  ServedServices;
 	TMap<int64, TSharedPtr<ramms_rtps::ServiceResponder>> Responders;
-	int64												  NextResponder = 1;
 
-	TMap<FString, std::shared_ptr<ramms_rtps::ServiceClient>> Clients; // by service + "|" + type
+	// By service, type and timeout: espp expires a client's requests after the client's own timeout, so each call
+	// timeout gets its client.
+	TMap<FString, std::shared_ptr<ramms_rtps::ServiceClient>> Clients;
 	struct FCall
 	{
 		std::shared_ptr<ramms_rtps::ServiceClient> Client;
@@ -153,16 +164,22 @@ FRammsRtpsEndpoints::~FRammsRtpsEndpoints()
 
 bool FRammsRtpsEndpoints::AddWriter(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, FString& Error)
 {
-	if (const FString* Existing = Impl->Writers.Find(Topic))
+	if (const FImpl::FWriter* Existing = Impl->Writers.Find(Topic))
 	{
-		if (Existing->IsEmpty())
+		if (Existing->bTyped)
 		{
 			Error = FString::Printf(TEXT("%s is published by the robot's base topics"), *Topic);
 			return false;
 		}
-		if (*Existing != TypeName)
+		if (Existing->TypeName != TypeName)
 		{
-			Error = FString::Printf(TEXT("%s already has a writer of type %s"), *Topic, **Existing);
+			Error = FString::Printf(TEXT("%s already has a writer of type %s"), *Topic, *Existing->TypeName);
+			return false;
+		}
+		if (!(Existing->Qos == Qos))
+		{
+			Error = FString::Printf(TEXT("%s already has a writer with other QoS (%s, band %s): its publishers must agree"), *Topic,
+				*UEnum::GetValueAsString(Existing->Qos.Reliability), *UEnum::GetValueAsString(Existing->Qos.Band));
 			return false;
 		}
 		return true;
@@ -172,7 +189,7 @@ bool FRammsRtpsEndpoints::AddWriter(const FString& Topic, const FString& TypeNam
 		Error = FString::Printf(TEXT("the participant refused a writer for %s (%s): see the log"), *Topic, *TypeName);
 		return false;
 	}
-	Impl->Writers.Add(Topic, TypeName);
+	Impl->Writers.Add(Topic, { TypeName, Qos, false });
 	return true;
 }
 
@@ -181,14 +198,32 @@ bool FRammsRtpsEndpoints::Publish(const FString& Topic, TConstArrayView<uint8> B
 	return Impl->Participant.publish(std::string(TCHAR_TO_UTF8(*Topic)), Bytes.GetData(), static_cast<std::size_t>(Bytes.Num()));
 }
 
-bool FRammsRtpsEndpoints::ClaimTypedWriter(const FString& Topic)
+ERammsRtpsWriterClaim FRammsRtpsEndpoints::ClaimTypedWriter(const FString& Topic, const FString& TypeName, FString& Error)
 {
-	if (Impl->Writers.Contains(Topic))
+	if (const FImpl::FWriter* Existing = Impl->Writers.Find(Topic))
 	{
-		return false;
+		if (!Existing->bTyped)
+		{
+			Error = FString::Printf(TEXT("%s already has a publisher component (%s)"), *Topic, *Existing->TypeName);
+			return ERammsRtpsWriterClaim::Conflict;
+		}
+		if (Existing->TypeName != TypeName)
+		{
+			Error = FString::Printf(TEXT("%s already has a writer of type %s"), *Topic, *Existing->TypeName);
+			return ERammsRtpsWriterClaim::Conflict;
+		}
+		return ERammsRtpsWriterClaim::Shared;
 	}
-	Impl->Writers.Add(Topic, FString());
-	return true;
+	Impl->Writers.Add(Topic, { TypeName, FRammsRtpsQos(), true });
+	return ERammsRtpsWriterClaim::New;
+}
+
+void FRammsRtpsEndpoints::ReleaseTypedWriter(const FString& Topic)
+{
+	if (const FImpl::FWriter* Existing = Impl->Writers.Find(Topic); Existing && Existing->bTyped)
+	{
+		Impl->Writers.Remove(Topic);
+	}
 }
 
 int32 FRammsRtpsEndpoints::MatchedReaders(const FString& Topic) const
@@ -203,6 +238,12 @@ int32 FRammsRtpsEndpoints::Subscribe(const FString& Topic, const FString& TypeNa
 	if (Reader && Reader->TypeName != TypeName)
 	{
 		Error = FString::Printf(TEXT("%s is already read as %s"), *Topic, *Reader->TypeName);
+		return 0;
+	}
+	if (Reader && !(Reader->Qos == Qos))
+	{
+		Error = FString::Printf(TEXT("%s is already read with other QoS (%s, band %s): its subscribers must agree"), *Topic,
+			*UEnum::GetValueAsString(Reader->Qos.Reliability), *UEnum::GetValueAsString(Reader->Qos.Band));
 		return 0;
 	}
 	if (!Reader)
@@ -222,7 +263,7 @@ int32 FRammsRtpsEndpoints::Subscribe(const FString& Topic, const FString& TypeNa
 			Error = FString::Printf(TEXT("the participant refused a reader for %s (%s): see the log"), *Topic, *TypeName);
 			return 0;
 		}
-		Reader = &Impl->Readers.Add(Topic, { TypeName, Key });
+		Reader = &Impl->Readers.Add(Topic, { TypeName, Qos, Key });
 		Impl->ReaderTopics.Add(Key, Topic);
 	}
 	const int32			  Id = Impl->NextKey++;
@@ -298,14 +339,20 @@ bool FRammsRtpsEndpoints::Respond(const FRammsRtpsResponder& Responder, TConstAr
 	return true;
 }
 
+void FRammsRtpsEndpoints::Discard(const FRammsRtpsResponder& Responder)
+{
+	Impl->Responders.Remove(Responder.Id);
+}
+
 int64 FRammsRtpsEndpoints::Call(const FString& Service, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done)
 {
-	const FString								ClientKey = Service + TEXT("|") + TypeName;
+	const uint32								TimeoutMs = static_cast<uint32>(FMath::Clamp(TimeoutSeconds, 0.1, 3600.0) * 1000.0);
+	const FString								ClientKey = FString::Printf(TEXT("%s|%s|%u"), *Service, *TypeName, TimeoutMs);
 	std::shared_ptr<ramms_rtps::ServiceClient>* Client = Impl->Clients.Find(ClientKey);
 	if (!Client)
 	{
 		ramms_rtps::ServiceOptions Options;
-		Options.request_timeout_ms = static_cast<uint32_t>(FMath::Clamp(TimeoutSeconds, 0.1, 3600.0) * 1000.0);
+		Options.request_timeout_ms = TimeoutMs;
 		auto Created = Impl->Participant.add_service_client(TCHAR_TO_UTF8(*Service), TCHAR_TO_UTF8(*TypeName), Options);
 		if (!Created)
 		{
@@ -333,10 +380,13 @@ void FRammsRtpsEndpoints::Drain(double NowSeconds)
 	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = I.Inbox;
 
 	// Samples are grouped per reader, so each subscription sees this frame's in order and its limit applies to them.
+	// At most MaxDrainPerCall items a call: a flood cannot hold the game thread, and what is left waits a frame.
 	TMap<int32, TArray<TArray<uint8>>> Samples;
 	FInbound						   Item;
-	while (Inbox->Queue.Dequeue(Item))
+	int32							   Drained = 0;
+	while (Drained < MaxDrainPerCall && Inbox->Queue.Dequeue(Item))
 	{
+		++Drained;
 		Inbox->Pending.fetch_sub(1, std::memory_order_relaxed);
 		switch (Item.Kind)
 		{
@@ -348,7 +398,9 @@ void FRammsRtpsEndpoints::Drain(double NowSeconds)
 				const FImpl::FServer* Server = I.Servers.Find(Item.Key);
 				if (Server && Server->Handler)
 				{
-					const int64 ResponderId = I.NextResponder++;
+					// Unique across every endpoints instance (every play): a responder kept from an earlier play
+					// cannot answer this one's request.
+					const int64 ResponderId = GNextResponderId.fetch_add(1, std::memory_order_relaxed);
 					I.Responders.Add(ResponderId, Item.Responder);
 					FRammsRtpsResponder Responder;
 					Responder.Id = ResponderId;
@@ -396,15 +448,22 @@ void FRammsRtpsEndpoints::Drain(double NowSeconds)
 			const int32 Keep = Sub->Delivery == ERammsRtpsDelivery::LatestOnly ? 1 : Sub->MaxPerFrame;
 			const int32 First = FMath::Max(0, List.Num() - Keep);
 			Sub->Dropped += First;
-			const FSampleHandler Handler = Sub->Handler; // a handler may unsubscribe itself
 			for (int32 Index = First; Index < List.Num(); ++Index)
 			{
+				// Found again for each sample: a handler may end its component's play and unsubscribe.
+				const FImpl::FSubscription* Current = I.Subscriptions.Find(Id);
+				if (!Current || !Current->Handler)
+				{
+					break;
+				}
+				const FSampleHandler Handler = Current->Handler; // the map may change under the call
 				Handler(List[Index]);
 			}
 		}
 	}
 
-	// Calls: send once a server is matched; time out the rest.
+	// Calls: send once a server is matched, and only before the deadline (a request sent late could still act at the
+	// server after its caller was told it failed); time out the rest.
 	TArray<int64> CallIds;
 	I.Calls.GetKeys(CallIds);
 	for (const int64 Id : CallIds)
@@ -418,7 +477,7 @@ void FRammsRtpsEndpoints::Drain(double NowSeconds)
 		{
 			Call->Deadline = NowSeconds + Call->TimeoutSeconds;
 		}
-		if (!Call->bSent && Call->Client && Call->Client->server_count() > 0)
+		if (!Call->bSent && NowSeconds < Call->Deadline && Call->Client && Call->Client->server_count() > 0)
 		{
 			auto OnReply = [Inbox, Id](const uint8_t* Data, std::size_t Size) {
 				FInbound Reply;
@@ -463,10 +522,12 @@ bool FRammsRtpsEndpoints::Publish(const FString&, TConstArrayView<uint8>)
 {
 	return false;
 }
-bool FRammsRtpsEndpoints::ClaimTypedWriter(const FString&)
+ERammsRtpsWriterClaim FRammsRtpsEndpoints::ClaimTypedWriter(const FString&, const FString&, FString& Error)
 {
-	return false;
+	Error = TEXT("RTPS is compiled out");
+	return ERammsRtpsWriterClaim::Conflict;
 }
+void  FRammsRtpsEndpoints::ReleaseTypedWriter(const FString&) {}
 int32 FRammsRtpsEndpoints::MatchedReaders(const FString&) const
 {
 	return 0;
@@ -495,6 +556,7 @@ bool FRammsRtpsEndpoints::Respond(const FRammsRtpsResponder&, TConstArrayView<ui
 {
 	return false;
 }
+void  FRammsRtpsEndpoints::Discard(const FRammsRtpsResponder&) {}
 int64 FRammsRtpsEndpoints::Call(const FString&, const FString&, TArray<uint8>, double, FCallDone Done)
 {
 	if (Done)

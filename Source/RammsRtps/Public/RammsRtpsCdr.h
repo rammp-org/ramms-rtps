@@ -72,10 +72,16 @@ struct RAMMSRTPS_API FRammsRtpsCdr
  */
 struct RAMMSRTPS_API FRammsRtpsMessageTypes
 {
+	/** Struct's DDS type name ("" when its topics use different ones: see RegisterTopic) and default topic. */
 	static void Register(const UScriptStruct* Struct, const FString& TypeName, const FString& DefaultTopic = FString());
 
-	/** The registered DDS type name, or "" when Struct is not registered. */
-	static FString GetTypeName(const UScriptStruct* Struct);
+	/** Struct's DDS type on Topic (a DDS name, "rt/..."), for a message whose topics use different type names (RAMMP's
+	 *  SeatCommand: its legacy and ROS topics). */
+	static void RegisterTopic(const UScriptStruct* Struct, const FString& Topic, const FString& TypeName);
+
+	/** The DDS type name for Struct on Topic: the topic's own when registered, else the struct's; "" when neither is
+	 *  known (or the struct's topics differ and Topic is not one of them). */
+	static FString GetTypeName(const UScriptStruct* Struct, const FString& Topic = FString());
 
 	/** The registered default topic, or "". */
 	static FString GetDefaultTopic(const UScriptStruct* Struct);

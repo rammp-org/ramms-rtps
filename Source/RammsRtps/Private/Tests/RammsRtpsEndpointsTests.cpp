@@ -223,10 +223,31 @@ bool FRammsRtpsEndpointsLoopback::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Inc(41) = 42"), CallSec, 42);
 		// 4.
 		TestEqual(TEXT("the peer's call of the sim's Dec: Dec(100) = 99"), PeerReplySec.load(), 99);
+
+		// The sharing rules, no network needed: a topic's writers and readers agree on type and QoS, and a topic
+		// belongs to the typed path (the base topics) or to publisher components, never both.
+		FRammsRtpsQos BestEffort;
+		BestEffort.Reliability = ERammsRtpsReliability::BestEffort;
+		TestFalse(TEXT("a second writer with other QoS is refused"),
+			Endpoints.AddWriter(TEXT("rt/base/joint_states"), UTF8_TO_TCHAR(rammp::kBaseJointStates.type), BestEffort, Error));
+		TestEqual(TEXT("a publisher component's topic is not the typed path's"),
+			Endpoints.ClaimTypedWriter(TEXT("rt/base/joint_states"), UTF8_TO_TCHAR(rammp::kBaseJointStates.type), Error), ERammsRtpsWriterClaim::Conflict);
+		TestEqual(TEXT("a free topic is the typed path's"), Endpoints.ClaimTypedWriter(TEXT("rt/ramms_test/typed"), TEXT("T"), Error), ERammsRtpsWriterClaim::New);
+		TestEqual(TEXT("and shared with it again"), Endpoints.ClaimTypedWriter(TEXT("rt/ramms_test/typed"), TEXT("T"), Error), ERammsRtpsWriterClaim::Shared);
+		TestEqual(TEXT("but not with another type"), Endpoints.ClaimTypedWriter(TEXT("rt/ramms_test/typed"), TEXT("U"), Error), ERammsRtpsWriterClaim::Conflict);
+		TestFalse(TEXT("nor with a publisher component"), Endpoints.AddWriter(TEXT("rt/ramms_test/typed"), TEXT("T"), Qos, Error));
+		Endpoints.ReleaseTypedWriter(TEXT("rt/ramms_test/typed"));
+		TestEqual(TEXT("a released claim is new again"), Endpoints.ClaimTypedWriter(TEXT("rt/ramms_test/typed"), TEXT("T"), Error), ERammsRtpsWriterClaim::New);
+		TestEqual(TEXT("a second subscriber with other QoS is refused"),
+			Endpoints.Subscribe(
+				TEXT("rt/base/odom"), UTF8_TO_TCHAR(rammp::kBaseOdom.type), BestEffort, ERammsRtpsDelivery::EverySample, 16, [](TConstArrayView<uint8>) {}, Error),
+			0);
+
 		bOk = !HasAnyErrors();
+		// Stopped here, before the state the callbacks capture (by reference, above) goes: their threads are joined.
+		Peer.stop();
+		Sim.stop();
 	}
-	Peer.stop();
-	Sim.stop();
 	return bOk;
 }
 

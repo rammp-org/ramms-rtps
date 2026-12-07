@@ -348,6 +348,15 @@ struct FRammsRtpsTestMotors
 	TArray<FRammsRtpsTestMotorSummary> Motors;
 };
 
+/** A sequence of strings alone: the PLAIN_CDR2 (final struct) decode test. */
+USTRUCT()
+struct FRammsRtpsTestNames
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	TArray<FString> Names;
+};
+
 /** Every other mapping, for a round trip (no rammp type has them): bools, int8, unsigned C++ types, names, texts,
  *  arrays of bools, bytes and vectors, a C array of strings, a base struct's members. */
 USTRUCT()

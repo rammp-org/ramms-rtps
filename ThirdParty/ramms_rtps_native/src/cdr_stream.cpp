@@ -249,6 +249,8 @@ struct CdrReader::Impl {
   std::endian source{std::endian::little};
   // XCDR2 with a DELIMIT_CDR2 header: structs are appendable (DHEADERs). PLAIN_CDR2 (a
   // final top-level type): no DHEADERs on structs, and nested types are taken as final too.
+  // Either way an XCDR2 collection of non-primitive elements has its own DHEADER: that is
+  // the collection's rule, not its struct's (cdr's codec applies it independently).
   bool appendable{false};
   std::optional<cdr::reader<cdr::xcdr1>> r1;
   std::optional<cdr::reader<cdr::xcdr2>> r2;
@@ -289,8 +291,10 @@ struct CdrReader::Impl {
     return value;
   }
 
-  void open_dheader(bool delimited) {
-    if (!delimited || !r2 || !appendable) {
+  /// `is_struct`: a struct's DHEADER depends on its extensibility (appendable); a
+  /// collection's does not.
+  void open_dheader(bool delimited, bool is_struct) {
+    if (!delimited || !r2 || (is_struct && !appendable)) {
       open.push_back(kNoDheader);
       return;
     }
@@ -417,7 +421,7 @@ void CdrReader::read_primitives(void *out, std::size_t count, CdrPrimitive kind)
   }
 }
 
-void CdrReader::begin_struct() { impl_->open_dheader(true); }
+void CdrReader::begin_struct() { impl_->open_dheader(true, true); }
 
 bool CdrReader::member_available() const {
   if (!impl_->error.empty()) {
@@ -432,7 +436,7 @@ bool CdrReader::member_available() const {
 void CdrReader::end_struct() { impl_->close(); }
 
 uint32_t CdrReader::begin_sequence(bool primitive_elements, std::size_t min_element_size) {
-  impl_->open_dheader(!primitive_elements);
+  impl_->open_dheader(!primitive_elements, false);
   uint32_t count = 0;
   impl_->with([&](auto &r) {
     auto c = r.template read<uint32_t>();
@@ -453,7 +457,9 @@ uint32_t CdrReader::begin_sequence(bool primitive_elements, std::size_t min_elem
 
 void CdrReader::end_sequence() { impl_->close(); }
 
-void CdrReader::begin_array(bool primitive_elements) { impl_->open_dheader(!primitive_elements); }
+void CdrReader::begin_array(bool primitive_elements) {
+  impl_->open_dheader(!primitive_elements, false);
+}
 void CdrReader::end_array() { impl_->close(); }
 
 void CdrReader::fail(std::string message) {

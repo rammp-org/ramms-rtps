@@ -45,6 +45,17 @@ enum class ERammsRtpsDelivery : uint8
 	LatestOnly,
 };
 
+/** A claim on a topic's writer for the typed C++ path (the base topics: URammsRtpsSubsystem::ClaimWriter). */
+enum class ERammsRtpsWriterClaim : uint8
+{
+	/** Nobody had it: the caller adds the writer to the participant (and releases the claim if that fails). */
+	New,
+	/** The typed path already has it, of the same type: publish through it. */
+	Shared,
+	/** A publisher component has it, or another type does: leave it alone. */
+	Conflict,
+};
+
 /**
  * Answers one service request (URammsRtpsServiceServerComponent::OnRequest), once: pass it to Respond. Valid until
  * answered or play ends.

@@ -496,6 +496,14 @@ bool FRammsRtpsCdrGenerated::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Odometry's type name"), FRammsRtpsMessageTypes::GetTypeName(FRammpOdometry::StaticStruct()), FString(TEXT("nav_msgs::msg::dds_::Odometry_")));
 	TestEqual(TEXT("Odometry's default topic"), FRammsRtpsMessageTypes::GetDefaultTopic(FRammpOdometry::StaticStruct()), FString(TEXT("rt/base/odom")));
 	TestEqual(TEXT("MotorState has no default topic (one per axis)"), FRammsRtpsMessageTypes::GetDefaultTopic(FRammpMotorState::StaticStruct()), FString());
+	// SeatCommand's legacy and ROS topics use different type names: it resolves by topic only.
+	TestEqual(TEXT("SeatCommand has no single type name"), FRammsRtpsMessageTypes::GetTypeName(FRammpSeatCommand::StaticStruct()), FString());
+	TestEqual(TEXT("SeatCommand on its ROS topic"), FRammsRtpsMessageTypes::GetTypeName(FRammpSeatCommand::StaticStruct(), TEXT("rt/rammp/seat_command")),
+		FString(TEXT("rammp_base_interfaces::msg::dds_::SeatCommand_")));
+	TestEqual(TEXT("SeatCommand on its legacy topic"), FRammsRtpsMessageTypes::GetTypeName(FRammpSeatCommand::StaticStruct(), TEXT("rammp/joystick/seat_command")),
+		FString(TEXT("rammp/msg/SeatCommand")));
+	TestEqual(TEXT("Odometry on its topic, as without one"), FRammsRtpsMessageTypes::GetTypeName(FRammpOdometry::StaticStruct(), TEXT("rt/base/odom")),
+		FString(TEXT("nav_msgs::msg::dds_::Odometry_")));
 	FString		   Service;
 	FString		   ServiceType;
 	UScriptStruct* Response = nullptr;
@@ -582,6 +590,22 @@ bool FRammsRtpsCdrRoundTrip::RunTest(const FString& Parameters)
 	}
 	TestFalse(TEXT("a string length past the end does not decode"), FRammsRtpsCdr::Decode(FRammsRtpsTestEverything::StaticStruct(), &Out, Corrupt, &Error));
 	TestFalse(TEXT("an empty buffer does not decode"), FRammsRtpsCdr::Decode(FRammsRtpsTestEverything::StaticStruct(), &Out, TConstArrayView<uint8>(), &Error));
+
+	// PLAIN_CDR2 (a final struct: no struct DHEADER) still delimits a collection of strings: the collection's own
+	// rule. { names: ["ab", "c"] }: DHEADER 18, count 2, "ab\0" (padded to 4), "c\0".
+	const TArray<uint8> FinalNames = {
+		0x00, 0x07, 0x00, 0x00,						  // PLAIN_CDR2, little-endian
+		0x12, 0x00, 0x00, 0x00,						  // the sequence's DHEADER: 18 bytes follow
+		0x02, 0x00, 0x00, 0x00,						  // 2 elements
+		0x03, 0x00, 0x00, 0x00, 'a', 'b', 0x00, 0x00, // "ab" (length 3 with the NUL), padded to 4
+		0x02, 0x00, 0x00, 0x00, 'c', 0x00,			  // "c"
+	};
+	FRammsRtpsTestNames Names;
+	if (TestTrue(FString::Printf(TEXT("a final struct's sequence of strings decodes (%s)"), *Error), FRammsRtpsCdr::Decode(FRammsRtpsTestNames::StaticStruct(), &Names, FinalNames, &Error)))
+	{
+		TestEqual(TEXT("both names"), Names.Names.Num(), 2);
+		TestEqual(TEXT("the second"), Names.Names.Num() == 2 ? Names.Names[1] : FString(), FString(TEXT("c")));
+	}
 	return true;
 }
 

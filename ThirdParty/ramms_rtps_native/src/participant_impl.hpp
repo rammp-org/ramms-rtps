@@ -58,6 +58,9 @@ struct ServiceClient::Impl {
   // participant stops), so a call after that is refused rather than reaching freed state.
   mutable std::mutex mutex;
   std::shared_ptr<espp::RtpsParticipant::ServiceClient> client;
+
+  /// The client, taken under the mutex, for a call made outside it (see participant.cpp).
+  std::shared_ptr<espp::RtpsParticipant::ServiceClient> get() const;
 };
 
 struct ServiceResponder::State {

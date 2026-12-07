@@ -212,10 +212,20 @@ ServiceClient::ServiceClient(std::shared_ptr<Impl> impl)
     : impl_(std::move(impl)) {}
 ServiceClient::~ServiceClient() = default;
 
+// The calls below take espp's client under the mutex and call it outside: espp runs an
+// expired request's on_abandon synchronously from pending_count() and call_async(), and a
+// callback that called back into this client (or stopped the participant) would otherwise
+// deadlock. Outside the lock is safe: espp pins every client call against its run's
+// liveness token, so a call that races Participant::stop() does nothing.
+std::shared_ptr<espp::RtpsParticipant::ServiceClient> ServiceClient::Impl::get() const {
+  std::lock_guard<std::mutex> lock(mutex);
+  return client;
+}
+
 std::size_t ServiceClient::server_count() const {
   try {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->client ? impl_->client->server_count() : 0;
+    const auto client = impl_->get();
+    return client ? client->server_count() : 0;
   } catch (...) {
     return 0;
   }
@@ -223,8 +233,8 @@ std::size_t ServiceClient::server_count() const {
 
 std::size_t ServiceClient::pending_count() const {
   try {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->client ? impl_->client->pending_count() : 0;
+    const auto client = impl_->get();
+    return client ? client->pending_count() : 0;
   } catch (...) {
     return 0;
   }
@@ -236,8 +246,8 @@ bool ServiceClient::call_async(const uint8_t *request, std::size_t size, SampleC
     return false;
   }
   try {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (!impl_->client) {
+    const auto client = impl_->get();
+    if (!client) {
       return false;
     }
     auto reply = [on_reply = std::move(on_reply)](std::span<const uint8_t> payload) {
@@ -256,8 +266,8 @@ bool ServiceClient::call_async(const uint8_t *request, std::size_t size, SampleC
       } catch (...) {
       }
     };
-    return impl_->client->call_async(std::span<const uint8_t>(request, size), std::move(reply),
-                                     std::move(abandon));
+    return client->call_async(std::span<const uint8_t>(request, size), std::move(reply),
+                              std::move(abandon));
   } catch (...) {
     return false;
   }

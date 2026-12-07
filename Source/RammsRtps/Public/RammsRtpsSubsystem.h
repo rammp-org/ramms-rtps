@@ -6,6 +6,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Templates/SharedPointer.h"
 #include "RammsRtpsSettings.h"
+#include "RammsRtpsTypes.h"
 #include "RammsRtpsSubsystem.generated.h"
 
 namespace ramms_rtps
@@ -50,9 +51,13 @@ public:
 	/** The running participant, or nullptr. C++ only (the facade is not a UObject). */
 	ramms_rtps::Participant* GetParticipant() const;
 
-	/** Claim the writer for Topic: true the first time (the caller then adds it to the participant),
-	 *  false after, so a component attached again does not add it twice. */
-	bool ClaimWriter(const FString& Topic);
+	/** Claim Topic's writer of DDS type TypeName for the typed C++ path (the base topics): New the first time (the
+	 *  caller then adds it to the participant), Shared after (a component attached again reuses it), Conflict when a
+	 *  publisher component or another type has the topic (Error says which). */
+	ERammsRtpsWriterClaim ClaimWriter(const FString& Topic, const FString& TypeName, FString* Error = nullptr);
+
+	/** Give back a claim whose writer the participant refused, so a later attempt adds it again. */
+	void ReleaseWriter(const FString& Topic);
 
 	/** The endpoints by topic and type name the publisher, subscriber and service components use, or nullptr when
 	 *  not running. Their samples, requests and replies are handed out at the start of each world tick. */

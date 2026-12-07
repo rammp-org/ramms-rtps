@@ -33,7 +33,7 @@ void URammsRtpsPublisherComponent::BeginPlay()
 	Super::BeginPlay();
 	bReady = false;
 	ResolvedTopic = RammsRtps::ResolveTopic(Topic, MessageType);
-	ResolvedTypeName = RammsRtps::ResolveTypeName(TypeName, MessageType);
+	ResolvedTypeName = RammsRtps::ResolveTypeName(TypeName, MessageType, ResolvedTopic);
 	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
 	if (!Endpoints)
 	{
@@ -69,6 +69,13 @@ void URammsRtpsPublisherComponent::BeginPlay()
 	bReady = true;
 	LastError.Reset();
 	NextPublishTime = 0.0;
+}
+
+void URammsRtpsPublisherComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// Its play is over: no more samples, even through a reference kept to it (the writer stays until play ends).
+	bReady = false;
+	Super::EndPlay(EndPlayReason);
 }
 
 void URammsRtpsPublisherComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)

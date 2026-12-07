@@ -4,6 +4,7 @@
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "HAL/PlatformTime.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "RammsRtpsEndpoints.h"
@@ -203,9 +204,15 @@ ramms_rtps::Participant* URammsRtpsSubsystem::GetParticipant() const
 	return IsRunning() ? Participant.Get() : nullptr;
 }
 
-bool URammsRtpsSubsystem::ClaimWriter(const FString& Topic)
+ERammsRtpsWriterClaim URammsRtpsSubsystem::ClaimWriter(const FString& Topic, const FString& TypeName, FString* Error)
 {
-	return Endpoints.IsValid() && Endpoints->ClaimTypedWriter(Topic);
+	FString						Why = TEXT("RTPS is not running");
+	const ERammsRtpsWriterClaim Claim = Endpoints.IsValid() ? Endpoints->ClaimTypedWriter(Topic, TypeName, Why) : ERammsRtpsWriterClaim::Conflict;
+	if (Error && Claim == ERammsRtpsWriterClaim::Conflict)
+	{
+		*Error = Why;
+	}
+	return Claim;
 }
 
 FRammsRtpsEndpoints* URammsRtpsSubsystem::GetEndpoints() const
@@ -215,9 +222,18 @@ FRammsRtpsEndpoints* URammsRtpsSubsystem::GetEndpoints() const
 
 void URammsRtpsSubsystem::OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaSeconds)
 {
-	// Every world ticks through here (the editor's too): drain once per tick of this game instance's world.
+	// Every world ticks through here (the editor's too): drain once per tick of this game instance's world. Call
+	// deadlines run on the process's monotonic clock: the endpoints outlive a world (level travel resets its time).
 	if (Endpoints.IsValid() && World && World->GetGameInstance() == GetGameInstance())
 	{
-		Endpoints->Drain(World->GetRealTimeSeconds());
+		Endpoints->Drain(FPlatformTime::Seconds());
+	}
+}
+
+void URammsRtpsSubsystem::ReleaseWriter(const FString& Topic)
+{
+	if (Endpoints.IsValid())
+	{
+		Endpoints->ReleaseTypedWriter(Topic);
 	}
 }

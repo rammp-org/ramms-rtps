@@ -5,8 +5,9 @@
 //
 //   {"structs":  [{"cpp": "rammp::Header", "fields": [{"name": "stamp", "type": T}, ...]}, ...],
 //    "enums":    [{"cpp": "rammp::AxisId", "underlying": "u8", "values": [["DRIVE_LEFT", 0],
-//    ...]}], "messages": [{"cpp": "rammp::Odometry", "dds_type": "nav_msgs::msg::dds_::Odometry_",
-//                  "topics": ["rt/base/odom"]}, ...],
+//    ...]}], "messages": [{"cpp": "rammp::Odometry", "topics": [{"name": "rt/base/odom",
+//                  "dds_type": "nav_msgs::msg::dds_::Odometry_"}]}, ...],
+//    (each topic with its own DDS type: SeatCommand's legacy and ROS topics differ)
 //    "services": [{"name": "/base/acquire_control", "dds_type": "...", "request": "...",
 //                  "response": "..."}, ...]}
 //
@@ -77,8 +78,8 @@ struct Schema {
   std::vector<std::string> enum_order;
   std::vector<std::string> messages;
   std::map<std::string, std::size_t> message_index; // cpp -> index into messages
-  std::map<std::string, std::vector<std::string>> message_topics;
-  std::map<std::string, std::string> message_types;
+  // cpp -> (topic, its DDS type), in declaration order
+  std::map<std::string, std::vector<std::pair<std::string, std::string>>> message_topics;
   std::vector<std::string> services;
 };
 
@@ -170,12 +171,11 @@ template <class T> std::string describe(Schema &s) {
 template <class Msg> void topic(Schema &s, const rammp::Topic<Msg> &t) {
   add_struct<Msg>(s);
   const std::string name = cpp_name<Msg>();
-  if (!s.message_types.contains(name)) {
-    s.message_types[name] = t.type;
+  if (!s.message_index.contains(name)) {
     s.message_index[name] = s.messages.size();
     s.messages.push_back(name);
   }
-  s.message_topics[name].push_back(t.name);
+  s.message_topics[name].emplace_back(t.name, t.type);
 }
 
 template <class Req, class Resp> void service(Schema &s, const rammp::Service<Req, Resp> &svc) {
@@ -230,11 +230,11 @@ int main(int argc, char **argv) {
   json << "  ],\n  \"messages\": [\n";
   for (std::size_t i = 0; i < s.messages.size(); ++i) {
     const std::string &name = s.messages[i];
-    json << "    {\"cpp\": " << quote(name) << ", \"dds_type\": " << quote(s.message_types[name])
-         << ", \"topics\": [";
+    json << "    {\"cpp\": " << quote(name) << ", \"topics\": [";
     const auto &topics = s.message_topics[name];
     for (std::size_t t = 0; t < topics.size(); ++t) {
-      json << (t ? ", " : "") << quote(topics[t]);
+      json << (t ? ", " : "") << "{\"name\": " << quote(topics[t].first)
+           << ", \"dds_type\": " << quote(topics[t].second) << "}";
     }
     json << "]}" << (i + 1 < s.messages.size() ? "," : "") << "\n";
   }

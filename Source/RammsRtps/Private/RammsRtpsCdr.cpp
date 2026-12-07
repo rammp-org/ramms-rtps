@@ -27,7 +27,8 @@ namespace
 			FString TypeName;
 			FString DefaultTopic;
 		};
-		TMap<const UScriptStruct*, FMessage> Messages;
+		TMap<const UScriptStruct*, FMessage>				Messages;
+		TMap<TPair<const UScriptStruct*, FString>, FString> TopicTypes;
 		struct FService
 		{
 			UScriptStruct* Response = nullptr;
@@ -920,10 +921,24 @@ void FRammsRtpsMessageTypes::Register(const UScriptStruct* Struct, const FString
 	R.Messages.Add(Struct, { TypeName, DefaultTopic });
 }
 
-FString FRammsRtpsMessageTypes::GetTypeName(const UScriptStruct* Struct)
+void FRammsRtpsMessageTypes::RegisterTopic(const UScriptStruct* Struct, const FString& Topic, const FString& TypeName)
 {
-	FRegistries&				 R = Registries();
-	FReadScopeLock				 Lock(R.Lock);
+	FRegistries&	R = Registries();
+	FWriteScopeLock Lock(R.Lock);
+	R.TopicTypes.Add({ Struct, Topic }, TypeName);
+}
+
+FString FRammsRtpsMessageTypes::GetTypeName(const UScriptStruct* Struct, const FString& Topic)
+{
+	FRegistries&   R = Registries();
+	FReadScopeLock Lock(R.Lock);
+	if (!Topic.IsEmpty())
+	{
+		if (const FString* OnTopic = R.TopicTypes.Find({ Struct, Topic }))
+		{
+			return *OnTopic;
+		}
+	}
 	const FRegistries::FMessage* M = R.Messages.Find(Struct);
 	return M ? M->TypeName : FString();
 }

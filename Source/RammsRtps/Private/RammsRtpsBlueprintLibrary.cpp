@@ -41,9 +41,10 @@ FInstancedStruct URammsRtpsBlueprintLibrary::MessageFromJson(UScriptStruct* Type
 	return Message;
 }
 
-FString URammsRtpsBlueprintLibrary::GetMessageTypeName(UScriptStruct* Type)
+FString URammsRtpsBlueprintLibrary::GetMessageTypeName(UScriptStruct* Type, const FString& Topic)
 {
-	return FRammsRtpsMessageTypes::GetTypeName(Type);
+	const FString Trimmed = Topic.TrimStartAndEnd();
+	return FRammsRtpsMessageTypes::GetTypeName(Type, Trimmed.StartsWith(TEXT("/")) ? TEXT("rt") + Trimmed : Trimmed);
 }
 
 FString URammsRtpsBlueprintLibrary::GetMessageDefaultTopic(UScriptStruct* Type)

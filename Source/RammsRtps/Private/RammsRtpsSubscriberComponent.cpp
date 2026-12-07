@@ -28,7 +28,7 @@ void URammsRtpsSubscriberComponent::BeginPlay()
 	{
 		return; // RTPS off
 	}
-	const FString ResolvedTypeName = RammsRtps::ResolveTypeName(TypeName, MessageType);
+	const FString ResolvedTypeName = RammsRtps::ResolveTypeName(TypeName, MessageType, ResolvedTopic);
 	FString		  Error;
 	if (!MessageType)
 	{

@@ -638,7 +638,7 @@ struct RAMMSRTPS_API FRammpMotorJog
 	int32 direction = 0;
 };
 
-/** rammp::SeatCommand; DDS type rammp/msg/SeatCommand; topic rammp/joystick/seat_command, rt/rammp/seat_command. */
+/** rammp::SeatCommand; DDS type per topic: rammp/joystick/seat_command rammp/msg/SeatCommand, rt/rammp/seat_command rammp_base_interfaces::msg::dds_::SeatCommand_; topic rammp/joystick/seat_command, rt/rammp/seat_command. */
 USTRUCT(BlueprintType)
 struct RAMMSRTPS_API FRammpSeatCommand
 {

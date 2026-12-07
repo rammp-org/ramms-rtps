@@ -23,9 +23,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RTPS")
 	static FInstancedStruct MessageFromJson(UScriptStruct* Type, const FString& Json);
 
-	/** The DDS type name registered for Type ("nav_msgs::msg::dds_::Odometry_"), or "". */
+	/** The DDS type name registered for Type ("nav_msgs::msg::dds_::Odometry_"), on Topic when given (a DDS name, or a
+	 *  ROS 2 one: "/rammp/seat_command"), or "". */
 	UFUNCTION(BlueprintPure, Category = "RTPS")
-	static FString GetMessageTypeName(UScriptStruct* Type);
+	static FString GetMessageTypeName(UScriptStruct* Type, const FString& Topic = TEXT(""));
 
 	/** The default topic registered for Type ("rt/base/odom"), or "". */
 	UFUNCTION(BlueprintPure, Category = "RTPS")

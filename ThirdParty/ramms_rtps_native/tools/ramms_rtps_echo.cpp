@@ -8,6 +8,7 @@
 // 1 otherwise, so it can gate a script.
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -38,6 +39,18 @@ double yaw_of(const rammp::Quaternion &q) {
 
 double stamp_of(const rammp::Header &h) { return h.stamp.sec + h.stamp.nanosec * 1e-9; }
 
+/// The whole of `text` as an integer in [lo, hi], or false: no narrowing, no trailing junk.
+bool parse_int(const char *text, long lo, long hi, long &out) {
+  char *end = nullptr;
+  errno = 0;
+  const long value = std::strtol(text, &end, 10);
+  if (errno != 0 || end == text || *end != '\0' || value < lo || value > hi) {
+    return false;
+  }
+  out = value;
+  return true;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -45,12 +58,23 @@ int main(int argc, char **argv) {
   int seconds = 10;
   for (int i = 1; i < argc; ++i) {
     const bool has_value = i + 1 < argc;
+    long value = 0;
     if (std::strcmp(argv[i], "--domain") == 0 && has_value) {
-      config.domain_id = static_cast<uint8_t>(std::atoi(argv[++i]));
+      // Checked whole before narrowing: 256 must not become domain 0 (the robots').
+      if (!parse_int(argv[++i], 0, ramms_rtps::Participant::max_domain_id(), value)) {
+        std::printf("--domain %s: not a domain id (0..%u)\n", argv[i],
+                    static_cast<unsigned>(ramms_rtps::Participant::max_domain_id()));
+        return 2;
+      }
+      config.domain_id = static_cast<uint8_t>(value);
     } else if (std::strcmp(argv[i], "--interface") == 0 && has_value) {
       config.interface_address = argv[++i];
     } else if (std::strcmp(argv[i], "--seconds") == 0 && has_value) {
-      seconds = std::atoi(argv[++i]);
+      if (!parse_int(argv[++i], 1, 3600, value)) {
+        std::printf("--seconds %s: not a number of seconds (1..3600)\n", argv[i]);
+        return 2;
+      }
+      seconds = static_cast<int>(value);
     } else {
       std::printf("usage: %s [--domain N] [--interface A.B.C.D] [--seconds S]\n", argv[0]);
       return 2;

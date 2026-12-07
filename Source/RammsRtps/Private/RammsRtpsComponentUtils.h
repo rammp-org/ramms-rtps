@@ -31,11 +31,11 @@ namespace RammsRtps
 		return Trimmed.StartsWith(TEXT("/")) ? TEXT("rt") + Trimmed : Trimmed;
 	}
 
-	/** The explicit type name, else the struct's registered one. */
-	inline FString ResolveTypeName(const FString& TypeName, const UScriptStruct* Struct)
+	/** The explicit type name, else the struct's registered one on ResolvedTopic (a DDS topic name). */
+	inline FString ResolveTypeName(const FString& TypeName, const UScriptStruct* Struct, const FString& ResolvedTopic)
 	{
 		const FString Explicit = TypeName.TrimStartAndEnd();
-		return Explicit.IsEmpty() ? FRammsRtpsMessageTypes::GetTypeName(Struct) : Explicit;
+		return Explicit.IsEmpty() ? FRammsRtpsMessageTypes::GetTypeName(Struct, ResolvedTopic) : Explicit;
 	}
 
 	/** The explicit topic, else the struct's registered default. */

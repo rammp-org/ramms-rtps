@@ -48,6 +48,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTPS")
 	FName ImuComponentName = NAME_None;
 
+	/** Publish only while this robot is the first local player's pawn, so one robot publishes the base topics at a
+	 *  time, as one MIB does. A component placed by hand on another robot pauses, and resumes when that robot is
+	 *  possessed. Off: always publish (several robots then need their own topic names). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTPS")
+	bool bOnlyWhilePossessed = true;
+
 	/** Samples sent so far (odometry and TF go out together). */
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly, Category = "RTPS")
 	int32 OdometrySent = 0;
@@ -64,6 +70,7 @@ private:
 	void			 PublishOdometry();
 	void			 PublishImu();
 	USceneComponent* FindBaseBody() const;
+	bool			 IsOwnerPossessed() const;
 	/** The time the base body's pose is from: the robot's physics clock when it has one, else game time. */
 	double PoseTime() const;
 
