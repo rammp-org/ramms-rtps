@@ -226,7 +226,16 @@ namespace
 			}
 			return true;
 		}
-		for (const FProperty* Prop : WireOrder(Struct))
+		const TArray<const FProperty*> Props = WireOrder(Struct);
+		if (Props.IsEmpty())
+		{
+			// IDL has no empty struct (ROS gives an empty message a uint8 structure_needs_at_least_one_member), and in
+			// XCDR1 a sequence of them would be a count with nothing after it, which no reader can bound.
+			Error = FString::Printf(TEXT("%s has no members: an empty struct has no CDR form (add one, as ROS adds a uint8 to an empty message)"),
+				*Struct->GetName());
+			return false;
+		}
+		for (const FProperty* Prop : Props)
 		{
 			if (!CheckProperty(Prop, Error, Depth + 1))
 			{
@@ -579,8 +588,13 @@ namespace
 				}
 				return Scalar(Inner, Inner->ContainerPtrToValuePtr<void>(Data), Leaf);
 			}
+			const TArray<const FProperty*> Props = WireOrder(Type);
+			if (Props.IsEmpty())
+			{
+				return Fail(FString::Printf(TEXT("%s has no members: an empty struct has no CDR form"), *Type->GetName()));
+			}
 			W.begin_struct();
-			for (const FProperty* Prop : WireOrder(Type))
+			for (const FProperty* Prop : Props)
 			{
 				const ERammsRtpsWire Wire = FieldWire(Prop);
 				if (Prop->ArrayDim > 1)

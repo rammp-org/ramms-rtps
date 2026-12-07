@@ -116,9 +116,11 @@ enum class LogLevel : uint8_t { Debug, Info, Warn, Error };
 using LogSink = std::function<void(LogLevel level, const std::string &message)>;
 
 struct ParticipantConfig {
-  /// DDS domain id (the ROS_DOMAIN_ID equivalent), 0..max_domain_id(). Only
+  /// DDS domain id (the ROS_DOMAIN_ID equivalent), 0..max_domain_id(); start()
+  /// refuses any other. An int, so start() checks the value as given: a
+  /// uint8_t would turn 256 into 0, the real robots' domain. Only
   /// participants on the same id discover each other.
-  uint8_t domain_id{0};
+  int domain_id{0};
   /// IPv4 address of the interface to use; empty picks the first non-loopback
   /// IPv4 interface (which may be a Hyper-V or WSL adapter: set it).
   std::string interface_address{};
@@ -148,7 +150,7 @@ public:
   /// callback. Readers and writers are gone afterwards.
   void stop();
   bool is_started() const;
-  uint8_t domain_id() const;
+  int domain_id() const;
 
   /// Add a writer for `topic` (one per topic). False when not started, the
   /// topic already has a writer, or espp's pool is full.

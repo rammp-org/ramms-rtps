@@ -591,6 +591,17 @@ bool FRammsRtpsCdrRoundTrip::RunTest(const FString& Parameters)
 	TestFalse(TEXT("a string length past the end does not decode"), FRammsRtpsCdr::Decode(FRammsRtpsTestEverything::StaticStruct(), &Out, Corrupt, &Error));
 	TestFalse(TEXT("an empty buffer does not decode"), FRammsRtpsCdr::Decode(FRammsRtpsTestEverything::StaticStruct(), &Out, TConstArrayView<uint8>(), &Error));
 
+	// An empty struct has no CDR form (IDL has none; in XCDR1 a sequence of them would be a bare count): refused when
+	// checked and when encoded, rather than written as samples no reader can take back.
+	Error.Reset();
+	TestFalse(TEXT("an empty struct cannot be encoded"), FRammsRtpsCdr::CanEncode(FRammsRtpsTestEmpty::StaticStruct(), &Error));
+	TestTrue(FString::Printf(TEXT("and says why (%s)"), *Error), Error.Contains(TEXT("no members")));
+	TestFalse(TEXT("nor a struct with a sequence of them"), FRammsRtpsCdr::CanEncode(FRammsRtpsTestEmpties::StaticStruct(), &Error));
+	FRammsRtpsTestEmpties Empties;
+	Empties.Items.SetNum(3);
+	TArray<uint8> EmptyBytes;
+	TestFalse(TEXT("and Encode refuses three of them"), FRammsRtpsCdr::Encode(FRammsRtpsTestEmpties::StaticStruct(), &Empties, ERammsRtpsCdrVersion::Xcdr1, EmptyBytes, &Error));
+
 	// PLAIN_CDR2 (a final struct: no struct DHEADER) still delimits a collection of strings: the collection's own
 	// rule. { names: ["ab", "c"] }: DHEADER 18, count 2, "ab\0" (padded to 4), "c\0".
 	const TArray<uint8> FinalNames = {

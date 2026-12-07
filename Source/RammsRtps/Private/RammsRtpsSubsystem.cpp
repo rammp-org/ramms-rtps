@@ -155,7 +155,7 @@ void URammsRtpsSubsystem::Start(const FResolved& Config)
 	}
 
 	ramms_rtps::ParticipantConfig NativeConfig;
-	NativeConfig.domain_id = static_cast<uint8_t>(Config.DomainId);
+	NativeConfig.domain_id = Config.DomainId; // in range (checked above)
 	NativeConfig.interface_address = TCHAR_TO_UTF8(*Config.InterfaceAddress);
 	NativeConfig.interface_netmask = TCHAR_TO_UTF8(*Config.InterfaceNetmask);
 	// Called from espp's worker threads as well as this one: UE_LOG is thread-safe.

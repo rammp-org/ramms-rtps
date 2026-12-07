@@ -400,3 +400,19 @@ struct FRammsRtpsTestEverything : public FRammsRtpsTestBase
 	UPROPERTY()
 	FRammsRtpsFloat32 Wrapped32;
 };
+
+/** No members: IDL has no such struct, so the codec refuses it. */
+USTRUCT()
+struct FRammsRtpsTestEmpty
+{
+	GENERATED_BODY()
+};
+
+/** A sequence of empty structs: in XCDR1 a count with nothing after it. */
+USTRUCT()
+struct FRammsRtpsTestEmpties
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	TArray<FRammsRtpsTestEmpty> Items;
+};

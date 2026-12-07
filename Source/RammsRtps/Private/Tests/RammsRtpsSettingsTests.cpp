@@ -54,3 +54,27 @@ bool FRammsRtpsSettingsDomainArgument::RunTest(const FString& Parameters)
 }
 
 #endif
+
+#if WITH_DEV_AUTOMATION_TESTS && RAMMS_RTPS_WITH_NATIVE
+
+	#include "RammsRtpsNative.h"
+
+// The native facade takes the domain id as an int and checks it as given: as a uint8_t, 256 became 0 (the real robots'
+// domain) and 300 became 44 before anything could see them.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRammsRtpsSettingsFacadeDomain, "Ramms.Rtps.Settings.FacadeDomain", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRammsRtpsSettingsFacadeDomain::RunTest(const FString& Parameters)
+{
+	for (const int Domain : { 256, 300, 233, -1, 1000 })
+	{
+		ramms_rtps::ParticipantConfig Config;
+		Config.domain_id = Domain;
+		ramms_rtps::Participant Participant(Config);
+		TestEqual(FString::Printf(TEXT("domain %d is kept as given"), Domain), Participant.domain_id(), Domain);
+		TestFalse(TEXT("and refused by start()"), Participant.start());
+		TestFalse(FString::Printf(TEXT("so nothing runs on domain %d"), Domain), Participant.is_started());
+	}
+	TestEqual(TEXT("the limit"), static_cast<int>(ramms_rtps::Participant::max_domain_id()), 232);
+	return !HasAnyErrors();
+}
+
+#endif
