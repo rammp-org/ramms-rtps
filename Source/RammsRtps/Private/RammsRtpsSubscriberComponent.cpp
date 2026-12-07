@@ -78,17 +78,19 @@ void URammsRtpsSubscriberComponent::OnSample(TConstArrayView<uint8> Bytes)
 {
 	FInstancedStruct Message;
 	Message.InitializeAs(MessageType);
-	FString Error;
-	if (!FRammsRtpsCdr::Decode(MessageType, Message.GetMutableMemory(), Bytes, &Error))
+	FString	   Error;
+	const bool bDecoded = FRammsRtpsCdr::Decode(MessageType, Message.GetMutableMemory(), Bytes, &Error);
+	if (!bDecoded)
 	{
 		++DecodeFailures;
-		++DroppedCount;
+	}
+	// Dropped: the ones that did not decode, and the endpoints' (past the per-frame limit, or superseded), either way.
+	const FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	DroppedCount = DecodeFailures + (Endpoints ? Endpoints->Dropped(SubscriptionId) : 0);
+	if (!bDecoded)
+	{
 		Fail(FString::Printf(TEXT("a sample on %s did not decode as %s: %s"), *ResolvedTopic, *MessageType->GetName(), *Error));
 		return;
-	}
-	if (const FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
-	{
-		DroppedCount = DecodeFailures + Endpoints->Dropped(SubscriptionId);
 	}
 	++ReceivedCount;
 	LastReceiveTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;

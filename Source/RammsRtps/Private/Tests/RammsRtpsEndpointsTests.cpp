@@ -296,6 +296,8 @@ bool FRammsRtpsEndpointsServices::RunTest(const FString& Parameters)
 		const int32 First = Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Normal, Answer(1), Error);
 		TestTrue(FString::Printf(TEXT("the sim serves the service (%s)"), *Error), First != 0);
 		TestEqual(TEXT("a second server while the first serves is refused"), Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Normal, Answer(2), Error), 0);
+		TestEqual(TEXT("nor one spelled without the leading slash: the same DDS topics"), Endpoints.AddServiceServer(TEXT("ramms_rtps_test_rebound"), TimeService, ERammsRtpsBand::Normal, Answer(2), Error), 0);
+		TestEqual(TEXT("nor one with spaces around it"), Endpoints.AddServiceServer(TEXT(" /ramms_rtps_test_rebound "), TimeService, ERammsRtpsBand::Normal, Answer(2), Error), 0);
 		Endpoints.RemoveServiceServer(First);
 		TestEqual(TEXT("a removed server cannot come back as another type"), Endpoints.AddServiceServer(Rebound, TEXT("other::srv::dds_::Type"), ERammsRtpsBand::Normal, Answer(2), Error), 0);
 		TestEqual(TEXT("nor on another band"), Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Low, Answer(2), Error), 0);

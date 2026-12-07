@@ -38,6 +38,17 @@ namespace
 		TSharedPtr<ramms_rtps::ServiceResponder> Responder;
 	};
 
+	/** A service's name as espp spells its DDS topics: trimmed, one leading '/' dropped (espp's strip_leading_slash). */
+	FString CanonicalServiceName(const FString& Service)
+	{
+		FString Name = Service.TrimStartAndEnd();
+		if (Name.StartsWith(TEXT("/")))
+		{
+			Name.RightChopInline(1);
+		}
+		return Name;
+	}
+
 	/** Responder ids, unique across the process (every play): see Drain. */
 	std::atomic<int64> GNextResponderId{ 1 };
 
@@ -321,8 +332,11 @@ int32 FRammsRtpsEndpoints::Dropped(int32 Id) const
 	return Sub ? Sub->Dropped : 0;
 }
 
-int32 FRammsRtpsEndpoints::AddServiceServer(const FString& Service, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error)
+int32 FRammsRtpsEndpoints::AddServiceServer(const FString& ServiceAsGiven, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error)
 {
+	// One name per service, as espp spells its topics ("/a" and "a" are both rq/aRequest): the same service is never
+	// served twice, nor its clients kept apart.
+	const FString Service = CanonicalServiceName(ServiceAsGiven);
 	if (const int32* Existing = Impl->ServerKeys.Find(Service))
 	{
 		FImpl::FServer& Server = Impl->Servers.FindChecked(*Existing);
@@ -413,8 +427,9 @@ void FRammsRtpsEndpoints::Discard(const FRammsRtpsResponder& Responder)
 	Impl->Responders.Remove(Responder.Id);
 }
 
-int64 FRammsRtpsEndpoints::Call(const FString& Service, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done)
+int64 FRammsRtpsEndpoints::Call(const FString& ServiceAsGiven, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done)
 {
+	const FString								Service = CanonicalServiceName(ServiceAsGiven);
 	const uint32								TimeoutMs = static_cast<uint32>(FMath::Clamp(TimeoutSeconds, 0.1, 3600.0) * 1000.0);
 	const FString								ClientKey = FString::Printf(TEXT("%s|%s|%u"), *Service, *TypeName, TimeoutMs);
 	std::shared_ptr<ramms_rtps::ServiceClient>* Client = Impl->Clients.Find(ClientKey);
