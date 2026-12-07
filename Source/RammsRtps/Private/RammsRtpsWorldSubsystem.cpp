@@ -7,7 +7,8 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "RammsRobotBaseComponent.h"
-#include "RammsRtpsBaseTopicsComponent.h"
+#include "RammsRtpsInterfaceComponent.h"
+#include "RammsRtpsSettings.h"
 #include "RammsRtpsNative.h"
 #include "RammsRtpsSubsystem.h"
 
@@ -38,8 +39,8 @@ void URammsRtpsWorldSubsystem::Tick(float DeltaTime)
 		return;
 	}
 
-	// Possession changed: the robot given up stops publishing (only what this subsystem added).
-	if (URammsRtpsBaseTopicsComponent* Previous = Added.Get())
+	// Possession changed: the robot given up stops (only what this subsystem added goes; one placed by hand pauses).
+	if (URammsRtpsInterfaceComponent* Previous = Added.Get())
 	{
 		Previous->DestroyComponent();
 	}
@@ -50,15 +51,15 @@ void URammsRtpsWorldSubsystem::Tick(float DeltaTime)
 	{
 		return; // not a robot
 	}
-	if (Pawn->FindComponentByClass<URammsRtpsBaseTopicsComponent>())
+	if (Pawn->FindComponentByClass<URammsRtpsInterfaceComponent>())
 	{
 		return; // placed by hand
 	}
-	URammsRtpsBaseTopicsComponent* Component =
-		NewObject<URammsRtpsBaseTopicsComponent>(Pawn, TEXT("RammsRtpsBaseTopics"), RF_Transient);
+	URammsRtpsInterfaceComponent* Component = NewObject<URammsRtpsInterfaceComponent>(Pawn, TEXT("RammsRtpsInterface"), RF_Transient);
+	Component->Profile = GetDefault<URammsRtpsSettings>()->RobotProfile.LoadSynchronous(); // empty: the built-in base
 	Component->RegisterComponent();
 	Added = Component;
-	UE_LOG(LogRammsRtps, Log, TEXT("Added the base topics to %s"), *Pawn->GetName());
+	UE_LOG(LogRammsRtps, Log, TEXT("Gave %s its RTPS interface"), *Pawn->GetName());
 }
 
 void URammsRtpsWorldSubsystem::Deinitialize()

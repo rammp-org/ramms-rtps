@@ -7,14 +7,14 @@
 #include "RammsRtpsWorldSubsystem.generated.h"
 
 class APawn;
-class URammsRtpsBaseTopicsComponent;
+class URammsRtpsInterfaceComponent;
 
 /**
- * Gives the possessed robot its base topics: while RTPS runs (URammsRtpsSubsystem) and
- * URammsRtpsSettings::bPublishBaseTopics, the first local player's pawn, when it is a robot (it has
- * a URammsRobotBaseComponent), gets a URammsRtpsBaseTopicsComponent unless it already has one. A
- * pawn given up (the robot picker) loses the one added here, and one placed by hand pauses
- * (URammsRtpsBaseTopicsComponent::bOnlyWhilePossessed), so one robot publishes the base topics at a
+ * Gives the possessed robot its RTPS interface: while RTPS runs (URammsRtpsSubsystem) and
+ * URammsRtpsSettings::bPublishBaseTopics, the first local player's pawn, when it is a robot (it has a
+ * URammsRobotBaseComponent), gets a URammsRtpsInterfaceComponent running the project's Robot Profile (the built-in
+ * RAMMP base unless set) unless it already has one. A pawn given up (the robot picker) loses the one added here, and
+ * one placed by hand pauses (URammsRtpsInterfaceComponent::bOnlyWhilePossessed), so one robot plays the robot at a
  * time, as one MIB does.
  */
 UCLASS()
@@ -29,6 +29,6 @@ public:
 	virtual void	Deinitialize() override;
 
 private:
-	TWeakObjectPtr<APawn>						  Robot;
-	TWeakObjectPtr<URammsRtpsBaseTopicsComponent> Added;
+	TWeakObjectPtr<APawn>						 Robot;
+	TWeakObjectPtr<URammsRtpsInterfaceComponent> Added;
 };
