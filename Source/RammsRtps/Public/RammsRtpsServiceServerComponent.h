@@ -77,4 +77,5 @@ private:
 	bool Fail(const FString& Error);
 
 	int32 ServerId = 0;
+	bool  bWarnedUnbound = false;
 };

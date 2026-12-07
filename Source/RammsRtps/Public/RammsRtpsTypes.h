@@ -45,7 +45,8 @@ enum class ERammsRtpsDelivery : uint8
 	LatestOnly,
 };
 
-/** A claim on a topic's writer for the typed C++ path (the base topics: URammsRtpsSubsystem::ClaimWriter). */
+/** A claim on a topic's writer for the typed C++ path (C++ publishing rammp-rtps types through the participant directly:
+ *  URammsRtpsSubsystem::ClaimWriter). */
 enum class ERammsRtpsWriterClaim : uint8
 {
 	/** Nobody had it: the caller adds the writer to the participant (and releases the claim if that fails). */

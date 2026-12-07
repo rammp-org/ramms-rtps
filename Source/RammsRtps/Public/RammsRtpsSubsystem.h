@@ -51,9 +51,10 @@ public:
 	/** The running participant, or nullptr. C++ only (the facade is not a UObject). */
 	ramms_rtps::Participant* GetParticipant() const;
 
-	/** Claim Topic's writer of DDS type TypeName for the typed C++ path (the base topics): New the first time (the
-	 *  caller then adds it to the participant), Shared after (a component attached again reuses it), Conflict when a
-	 *  publisher component or another type has the topic (Error says which). */
+	/** Claim Topic's writer of DDS type TypeName for the typed C++ path (C++ publishing rammp-rtps types through
+	 *  GetParticipant()): New the first time (the caller then adds it to the participant), Shared after (a component
+	 *  attached again reuses it), Conflict when a publisher component or another type has the topic (Error says
+	 *  which). */
 	ERammsRtpsWriterClaim ClaimWriter(const FString& Topic, const FString& TypeName, FString* Error = nullptr);
 
 	/** Give back a claim whose writer the participant refused, so a later attempt adds it again. */

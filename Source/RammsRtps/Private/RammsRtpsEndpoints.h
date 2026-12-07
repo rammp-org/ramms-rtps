@@ -37,7 +37,7 @@ public:
 	~FRammsRtpsEndpoints();
 
 	/** A writer for Topic of TypeName. True when there is one already of that type and QoS (shared by every publisher
-	 *  component of the topic); false (Error says why) for another type or QoS, or a topic the base topics publish. */
+	 *  component of the topic); false (Error says why) for another type or QoS, or a topic the typed C++ path has. */
 	bool AddWriter(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, FString& Error);
 	bool Publish(const FString& Topic, TConstArrayView<uint8> Bytes);
 	/** Claim Topic's writer for the typed C++ path (reliable, normal band). A topic belongs to the typed path or to
@@ -56,9 +56,12 @@ public:
 	/** Samples dropped for the subscription: past its per-frame limit, or (LatestOnly) superseded in the frame. */
 	int32 Dropped(int32 Id) const;
 
-	/** Serve Service. Returns the server's id, or 0. One server per service. */
+	/** Serve Service. Returns the server's id, or 0. One server per service at a time: the participant keeps a
+	 *  service's server until play ends, so a service whose server was removed (its component left play, a level
+	 *  travelled) can be served again, with the same type name and band. */
 	int32 AddServiceServer(const FString& Service, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error);
-	/** Stop handing requests to the server: later requests go unanswered (the callers time out). */
+	/** Stop handing requests to the server: later requests go unanswered (the callers time out) until it is served
+	 *  again, and the requests it held unanswered are dropped. */
 	void RemoveServiceServer(int32 Id);
 	/** Answer a request (once). False for an unknown or already answered responder (one from an earlier play included:
 	 *  responder ids are unique across the process). */
@@ -66,13 +69,15 @@ public:
 	/** Drop a request without answering it (it did not decode): the caller times out. */
 	void Discard(const FRammsRtpsResponder& Responder);
 
-	/** Call Service: waits for a server for up to TimeoutSeconds, then sends (never after that); Done runs on the game
-	 *  thread with the reply, or the reason there is none, within TimeoutSeconds. Returns the call's id. */
+	/** Call Service: waits for a server for up to TimeoutSeconds from now, then sends (never after that); Done runs on
+	 *  the game thread with the reply, or the reason there is none. A reply that arrives after the deadline fails the
+	 *  call. Returns the call's id. */
 	int64 Call(const FString& Service, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done);
 
 	/** Hand out what arrived since the last call (at most MaxDrainPerCall items: the rest wait for the next), and time
-	 *  out calls. NowSeconds: a monotonic clock (FPlatformTime::Seconds). Game thread. */
-	void Drain(double NowSeconds);
+	 *  out calls. Deadlines run on the process's monotonic clock (FPlatformTime::Seconds), as the endpoints outlive a
+	 *  world. Game thread. */
+	void Drain();
 
 	static constexpr int32 MaxDrainPerCall = 20000;
 

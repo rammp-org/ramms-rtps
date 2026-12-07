@@ -90,28 +90,33 @@ public class RammsRtps : ModuleRules
 		string Value(Dictionary<string, string> D, string Key) => D.TryGetValue(Key, out string V) ? V : "(none)";
 		bool Unpinned = Value(Built, "UNPINNED") == "1";
 
-		List<string> Problems = new List<string>();
+		// Other sources than the pins: allowed for an install built with build.ps1 -AllowUnpinned (a local
+		// experiment, said so when it was built), as a warning.
+		List<string> Unpinnable = new List<string>();
 		foreach (string Key in new string[] { "ESPP_REF", "RAMMP_RTPS_REF" })
 		{
 			if (Value(Built, Key) != Value(Pinned, Key))
 			{
-				Problems.Add(string.Format("{0} built {1}, pinned {2}", Key, Value(Built, Key), Value(Pinned, Key)));
+				Unpinnable.Add(string.Format("{0} built {1}, pinned {2}", Key, Value(Built, Key), Value(Pinned, Key)));
 			}
 		}
+		// A facade other than this one: never allowed, -AllowUnpinned or not. Its headers are compiled into this
+		// module, so a library built from other facade sources disagrees with them.
 		string Facade = FacadeHash(Path.Combine(ThirdParty, "ramms_rtps_native"));
-		if (Value(Built, "FACADE_HASH") != Facade)
-		{
-			Problems.Add("ramms_rtps_native changed since it was built");
-		}
+		bool bFacadeStale = Value(Built, "FACADE_HASH") != Facade;
 
-		if (Problems.Count == 0)
+		if (Unpinnable.Count == 0 && !bFacadeStale)
 		{
 			return;
 		}
-		string Message = "RammsRtps: the native install is stale (" + string.Join("; ", Problems) + "). Run ThirdParty/build.ps1.";
-		if (Unpinned)
+		List<string> Problems = new List<string>(Unpinnable);
+		if (bFacadeStale)
 		{
-			// build.ps1 -AllowUnpinned: a local experiment, said so when it was built.
+			Problems.Add("ramms_rtps_native changed since it was built");
+		}
+		string Message = "RammsRtps: the native install is stale (" + string.Join("; ", Problems) + "). Run ThirdParty/build.ps1.";
+		if (Unpinned && !bFacadeStale)
+		{
 			Console.WriteLine("Warning: " + Message);
 			return;
 		}

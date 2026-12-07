@@ -58,7 +58,8 @@ public:
 	ERammsRtpsDomainZeroPolicy DomainZeroPolicy = ERammsRtpsDomainZeroPolicy::Warn;
 
 	/** Give the possessed robot its RTPS interface (Robot Profile): by default its base topics (rt/base/odom, rt/tf,
-	 *  rt/base/imu), as the real robot's MIB publishes them. */
+	 *  rt/base/imu), as the real robot's MIB publishes them. An RTPS Interface component placed on a robot by hand is
+	 *  not governed by this setting. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "Robot")
 	bool bPublishBaseTopics = true;
 

@@ -46,7 +46,9 @@ private:
 	TWeakObjectPtr<UObject> WorldContext;
 	FString					Service;
 	FString					TypeName;
-	FInstancedStruct		Request;
+	/** A property, so the garbage collector keeps its struct type (a Blueprint struct, say) while the call waits. */
+	UPROPERTY()
+	FInstancedStruct Request;
 	UPROPERTY()
 	TObjectPtr<UScriptStruct> ResponseType;
 	float					  TimeoutSeconds = 5.0f;

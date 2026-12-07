@@ -91,16 +91,29 @@ void URammsRtpsServiceServerComponent::EndPlay(const EEndPlayReason::Type EndPla
 
 void URammsRtpsServiceServerComponent::OnRequestBytes(TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder)
 {
+	// Nobody can answer it: drop its responder now rather than hold it until the server leaves play.
+	auto Drop = [this, &Responder]() {
+		if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
+		{
+			Endpoints->Discard(Responder);
+		}
+	};
+	if (!OnRequest.IsBound())
+	{
+		Drop();
+		if (!bWarnedUnbound)
+		{
+			bWarnedUnbound = true;
+			UE_LOG(LogRammsRtps, Warning, TEXT("%s: a request to %s, but nothing handles On Request: left unanswered"), *GetNameSafe(GetOwner()), *Service);
+		}
+		return;
+	}
 	FInstancedStruct Request;
 	Request.InitializeAs(RequestType);
 	FString Error;
 	if (!FRammsRtpsCdr::Decode(RequestType, Request.GetMutableMemory(), Bytes, &Error))
 	{
-		// Nobody can answer it: drop its responder now rather than hold it until play ends.
-		if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
-		{
-			Endpoints->Discard(Responder);
-		}
+		Drop();
 		Fail(FString::Printf(TEXT("a request to %s did not decode as %s: %s (left unanswered)"), *Service, *RequestType->GetName(), *Error));
 		return;
 	}
