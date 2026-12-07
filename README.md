@@ -15,8 +15,8 @@ publish or listen for:
   (`-RammsRtps`, or its project setting), and gives the possessed robot the real robot's base
   topics (`rt/base/odom`, `rt/tf`, `rt/base/imu`) through an interface profile of its own
   (`Source/Ramms/RammsRobotRtps.h`).
-- rammp-ui, the real robot's UI, joins only what it needs, and never publishes a robot's own
-  topics.
+- [rammp-ui](https://github.com/rammp-org/rammp-ui), the real robot's UI, makes its own choice
+  (it joins nothing yet).
 
 ## Joining
 
