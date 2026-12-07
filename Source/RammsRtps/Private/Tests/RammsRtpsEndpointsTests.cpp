@@ -153,10 +153,15 @@ bool FRammsRtpsEndpointsLoopback::RunTest(const FString& Parameters)
 		// 4. The sim serves Dec (sec - 1), answering through the deferred responder; the peer calls it.
 		const int32 ServerId = Endpoints.AddServiceServer(
 			DecService, TimeService, ERammsRtpsBand::Normal,
-			[&Endpoints](TConstArrayView<uint8> Request, FRammsRtpsResponder Responder) {
+			[this, &Endpoints](TConstArrayView<uint8> Request, FRammsRtpsResponder Responder) {
 				FRammsRtpsTestTime T;
 				if (FRammsRtpsCdr::Decode(FRammsRtpsTestTime::StaticStruct(), &T, Request))
 				{
+					// A responder said to be another server's neither answers nor uses up the request.
+					FRammsRtpsResponder Elsewhere = Responder;
+					Elsewhere.Server += 1;
+					TestFalse(TEXT("another server's responder does not answer"), Endpoints.Respond(Elsewhere, EncodeTime(0, 0)));
+					Endpoints.Discard(Elsewhere);
 					Endpoints.Respond(Responder, EncodeTime(T.Sec - 1, T.NanoSec.Value));
 				}
 			},

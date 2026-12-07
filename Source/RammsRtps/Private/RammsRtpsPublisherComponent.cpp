@@ -90,8 +90,8 @@ void URammsRtpsPublisherComponent::TickComponent(float DeltaTime, ELevelTick Tic
 	{
 		return;
 	}
-	const double Period = 1.0 / PublishRateHz;
-	NextPublishTime = NextPublishTime <= 0.0 || Now - NextPublishTime > Period ? Now + Period : NextPublishTime + Period;
+	// The next slot of the rate's grid after now: a slow frame skips the slots it missed, and the rate stays the grid's.
+	NextPublishTime = RammsRtps::NextSlot(NextPublishTime, 1.0 / PublishRateHz, Now);
 	OnPublish.Broadcast();
 }
 
