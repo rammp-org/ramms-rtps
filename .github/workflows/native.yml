@@ -18,8 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS (universal, Xcode 15)
-            os: macos-14
+          - name: macOS (universal)
+            os: macos-latest
           - name: Linux x86_64
             os: ubuntu-24.04
           - name: Linux arm64
@@ -35,7 +35,9 @@ jobs:
 
       - name: Tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja
+        run: |
+          brew install ninja
+          xcodebuild -version
 
       - name: Build (macOS, Linux)
         if: runner.os != 'Windows'
