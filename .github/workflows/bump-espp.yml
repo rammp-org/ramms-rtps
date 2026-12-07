@@ -1,0 +1,106 @@
+# Keeps espp current. When espp's main has moved past the commit ThirdParty/versions.txt pins,
+# this moves ESPP_REF to it on the bump/espp branch, opens (or updates) a pull request listing
+# espp's commits in between, and runs the native workflow on it: every platform's build and
+# self-test, as the pull request's checks. Merging it adopts them; RAMMS and rammp-ui then get it
+# with their own ramms-rtps submodule bump (Dependabot).
+#
+# Pull requests need the repository's Settings > Actions > General > "Allow GitHub Actions to
+# create and approve pull requests". Without it the branch is still pushed and tested, and the
+# run's summary links to it.
+#
+# On a pull request that changes this file it only says what it would do.
+name: bump-espp
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays, 06:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/bump-espp.yml]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: bump/espp
+      DRY_RUN: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Compare the pin with espp's main
+        id: check
+        run: |
+          repo_url=$(sed -n 's/^ESPP_REPOSITORY=//p' ThirdParty/versions.txt)
+          slug=$(echo "$repo_url" | sed -E 's|^https://github.com/||; s|\.git$||')
+          pinned=$(sed -n 's/^ESPP_REF=//p' ThirdParty/versions.txt)
+          latest=$(git ls-remote "$repo_url" refs/heads/main | cut -f1)
+          [ -n "$latest" ] || { echo "::error::could not read $repo_url's main"; exit 1; }
+          { echo "slug=$slug"; echo "pinned=$pinned"; echo "latest=$latest"; } >> "$GITHUB_OUTPUT"
+          if [ "$pinned" = "$latest" ]; then
+            echo "espp's main is the pinned commit (\`${pinned:0:8}\`): nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            echo "changed=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Describe the bump
+        if: steps.check.outputs.changed == '1'
+        run: |
+          slug=${{ steps.check.outputs.slug }}; pinned=${{ steps.check.outputs.pinned }}; latest=${{ steps.check.outputs.latest }}
+          compare="repos/$slug/compare/$pinned...$latest"
+          ahead=$(gh api "$compare" --jq .ahead_by)
+          behind=$(gh api "$compare" --jq .behind_by)
+          listed=$(gh api "$compare" --jq '.commits | length')
+          noun=commits; [ "$ahead" = "1" ] && noun=commit
+          {
+            echo "Moves \`ThirdParty/versions.txt\`'s \`ESPP_REF\` from \`${pinned:0:8}\` to espp's main, \`${latest:0:8}\`: $ahead commits ([compare](https://github.com/$slug/compare/$pinned...$latest))."
+            if [ "$behind" != "0" ]; then
+              echo
+              echo "**Note:** the pinned commit isn't on espp's main ($behind commits of it aren't), so this also drops them."
+            fi
+            echo
+            gh api "$compare" --jq '.commits[] | "- [`\(.sha[0:8])`](\(.html_url)) \(.commit.message | split("\n")[0])"'
+            if [ "$ahead" -gt "$listed" ]; then echo "- ... (the compare link has them all)"; fi
+            echo
+            echo "The native workflow builds the library from it and runs \`ramms_rtps_selftest\` on macOS, Linux x86_64 and arm64, and Windows: this pull request's checks. Merging adopts it. Locally, run \`ThirdParty/build.ps1\` or \`build.sh\` again afterwards (the Unreal build asks for it)."
+            echo
+            echo "_Opened by \`.github/workflows/bump-espp.yml\`._"
+          } > body.md
+          cat body.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Push the bump and run the native workflow on it
+        if: steps.check.outputs.changed == '1' && env.DRY_RUN != 'true'
+        run: |
+          pinned=${{ steps.check.outputs.pinned }}; latest=${{ steps.check.outputs.latest }}
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          sed -i "s/^ESPP_REF=.*/ESPP_REF=$latest/" ThirdParty/versions.txt
+          git commit -q -am "espp: ${pinned:0:8} -> ${latest:0:8} (espp's main)"
+          git push -q --force origin "$BRANCH"
+          # A push or pull request made with this token starts no workflow; a dispatch does.
+          gh workflow run native.yml --ref "$BRANCH"
+
+      - name: Open or update the pull request
+        if: steps.check.outputs.changed == '1' && env.DRY_RUN != 'true'
+        run: |
+          latest=${{ steps.check.outputs.latest }}
+          title="espp: to espp's main (${latest:0:8})"
+          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file body.md
+            echo "Updated #$number." >> "$GITHUB_STEP_SUMMARY"
+          elif gh pr create --head "$BRANCH" --base "${{ github.event.repository.default_branch }}" --title "$title" --body-file body.md; then
+            echo "Opened a pull request." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Could not open the pull request (Settings > Actions > General > Allow GitHub Actions to create and approve pull requests). The branch is pushed and being tested."
+            echo "Open it from [$BRANCH](https://github.com/${{ github.repository }}/compare/${{ github.event.repository.default_branch }}...$BRANCH?expand=1)." >> "$GITHUB_STEP_SUMMARY"
+          fi
