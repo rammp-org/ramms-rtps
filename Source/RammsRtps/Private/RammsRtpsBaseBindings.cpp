@@ -11,8 +11,6 @@
 #include "RammsRtpsNative.h"
 #include "RammsRtpsRosLibrary.h"
 
-using Ros = URammsRtpsRosLibrary;
-
 // --- Base body -------------------------------------------------------------------------------------------------------
 
 bool URammsRtpsBaseBodyBinding::Bind_Implementation(AActor* Robot, FString& Why)
@@ -128,12 +126,12 @@ bool URammsRtpsOdometryBinding::Fill_Implementation(FInstancedStruct& Message)
 		bHavePrevious = true;
 	}
 
-	Odom->header = Ros::MakeHeader(OdomFrame);
+	Odom->header = URammsRtpsRosLibrary::MakeHeader(OdomFrame);
 	Odom->child_frame_id = BaseFrame;
-	Odom->pose.pose.position = Ros::ToRosPosition(InOdom.GetLocation());
-	Odom->pose.pose.orientation = Ros::ToRosQuaternion(InOdom.GetRotation());
-	Odom->twist.twist.linear = Ros::ToRosVector(LinearBody, 0.01);
-	Odom->twist.twist.angular = Ros::ToRosAngularVelocity(AngularBody);
+	Odom->pose.pose.position = URammsRtpsRosLibrary::ToRosPosition(InOdom.GetLocation());
+	Odom->pose.pose.orientation = URammsRtpsRosLibrary::ToRosQuaternion(InOdom.GetRotation());
+	Odom->twist.twist.linear = URammsRtpsRosLibrary::ToRosVector(LinearBody, 0.01);
+	Odom->twist.twist.angular = URammsRtpsRosLibrary::ToRosAngularVelocity(AngularBody);
 	return true;
 }
 
@@ -153,10 +151,10 @@ bool URammsRtpsBaseTfBinding::Fill_Implementation(FInstancedStruct& Message)
 		return false;
 	}
 	FRammpTransformStamped& OdomToBase = Tf->transforms.AddDefaulted_GetRef();
-	OdomToBase.header = Ros::MakeHeader(OdomFrame);
+	OdomToBase.header = URammsRtpsRosLibrary::MakeHeader(OdomFrame);
 	OdomToBase.child_frame_id = BaseFrame;
-	OdomToBase.transform.translation = Ros::ToRosPosition(InOdom.GetLocation());
-	OdomToBase.transform.rotation = Ros::ToRosQuaternion(InOdom.GetRotation());
+	OdomToBase.transform.translation = URammsRtpsRosLibrary::ToRosPosition(InOdom.GetLocation());
+	OdomToBase.transform.rotation = URammsRtpsRosLibrary::ToRosQuaternion(InOdom.GetRotation());
 	return true;
 }
 
@@ -204,10 +202,10 @@ bool URammsRtpsImuBinding::Fill_Implementation(FInstancedStruct& Message)
 		return false; // no new measurement since the last sample
 	}
 	LastTimestamp = Data.Timestamp;
-	Msg->header = Ros::MakeHeader(Frame);
-	Msg->orientation = Ros::ToRosQuaternion(Data.Orientation);
-	Msg->angular_velocity = Ros::ToRosAngularVelocity(Data.AngularVelocity * (UE_DOUBLE_PI / 180.0)); // deg/s -> rad/s
-	Msg->linear_acceleration = Ros::ToRosVector(Data.LinearAcceleration, 0.01);						  // cm/s^2 -> m/s^2
+	Msg->header = URammsRtpsRosLibrary::MakeHeader(Frame);
+	Msg->orientation = URammsRtpsRosLibrary::ToRosQuaternion(Data.Orientation);
+	Msg->angular_velocity = URammsRtpsRosLibrary::ToRosAngularVelocity(Data.AngularVelocity * (UE_DOUBLE_PI / 180.0)); // deg/s -> rad/s
+	Msg->linear_acceleration = URammsRtpsRosLibrary::ToRosVector(Data.LinearAcceleration, 0.01);					   // cm/s^2 -> m/s^2
 	// Covariances all zero: not known (sensor_msgs/Imu).
 	return true;
 }
