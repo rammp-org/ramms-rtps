@@ -65,7 +65,10 @@ void URammsRtpsWorldSubsystem::Tick(float DeltaTime)
 			*Wanted.ToString(), *Pawn->GetName());
 		return;
 	}
-	URammsRtpsInterfaceComponent* Component = NewObject<URammsRtpsInterfaceComponent>(Pawn, TEXT("RammsRtpsInterface"), RF_Transient);
+	// A unique name: the one added the last time this robot was possessed may still be waiting for the garbage
+	// collector under the plain name, and NewObject would rebuild that object in place.
+	const FName				  Name = MakeUniqueObjectName(Pawn, URammsRtpsInterfaceComponent::StaticClass(), TEXT("RammsRtpsInterface"));
+	URammsRtpsInterfaceComponent* Component = NewObject<URammsRtpsInterfaceComponent>(Pawn, Name, RF_Transient);
 	Component->Profile = Profile;
 	Component->RegisterComponent();
 	Added = Component;

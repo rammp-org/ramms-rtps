@@ -4,7 +4,8 @@
 //
 //   ramms_rtps_echo [--domain N] [--interface A.B.C.D] [--seconds S]
 //
-// Exits 0 when every topic delivered at least one sample within --seconds (default 10),
+// --domain defaults to 46, the simulator's default (0 is the real robots'). Exits 0 when
+// every topic delivered at least one sample within --seconds (default 10),
 // 1 otherwise, so it can gate a script.
 
 #include <atomic>
@@ -55,6 +56,9 @@ bool parse_int(const char *text, long lo, long hi, long &out) {
 
 int main(int argc, char **argv) {
   ramms_rtps::ParticipantConfig config;
+  // The simulator's default domain (URammsRtpsSettings::DomainId), never the real robots' 0 unless
+  // asked.
+  config.domain_id = 46;
   int seconds = 10;
   for (int i = 1; i < argc; ++i) {
     const bool has_value = i + 1 < argc;

@@ -303,12 +303,17 @@ def main() -> int:
             print(f"{args.schema_tool} is missing: run ThirdParty/build.ps1 first", file=sys.stderr)
             return 1
         text = subprocess.run([str(args.schema_tool)], check=True, capture_output=True, text=True, encoding="utf-8").stdout
-        write(SCHEMA, text)
+    # Parse and generate before anything is written: a broken dump must not replace the reviewed schema (or leave the
+    # header and source half updated).
     schema = json.loads(text)
     gen = Generator(schema)
     note = provenance()
-    write(HEADER, gen.header(note))
-    write(SOURCE, gen.source(note))
+    header = gen.header(note)
+    source = gen.source(note)
+    if not args.schema:
+        write(SCHEMA, text)
+    write(HEADER, header)
+    write(SOURCE, source)
     return 0
 
 

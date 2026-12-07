@@ -18,6 +18,8 @@
 	#include "RammsRtpsNative.h"
 	#include "Tests/RammsRtpsTestMessages.h"
 
+	#include <limits>
+
 namespace RammsRtpsCdrTest
 {
 	// Values exactly representable as float32 where the wire type is float32, so a double mirror sent as float32
@@ -601,6 +603,50 @@ bool FRammsRtpsCdrRoundTrip::RunTest(const FString& Parameters)
 	Empties.Items.SetNum(3);
 	TArray<uint8> EmptyBytes;
 	TestFalse(TEXT("and Encode refuses three of them"), FRammsRtpsCdr::Encode(FRammsRtpsTestEmpties::StaticStruct(), &Empties, ERammsRtpsCdrVersion::Xcdr1, EmptyBytes, &Error));
+
+	// A floating field sent as an integer: its value, truncated, when it fits; refused when it does not (never an
+	// undefined cast, and a uint64 is not always 0).
+	FRammsRtpsCdr::SetFieldWire(FRammsRtpsTestFloatAsInt::StaticStruct(), TEXT("AsU64"), ERammsRtpsWire::U64);
+	FRammsRtpsCdr::SetFieldWire(FRammsRtpsTestFloatAsInt::StaticStruct(), TEXT("AsI32"), ERammsRtpsWire::I32);
+	FRammsRtpsTestFloatAsInt Floats;
+	Floats.AsU64 = 12345.0;
+	Floats.AsI32 = -7.0;
+	TArray<uint8> FloatBytes;
+	if (TestTrue(FString::Printf(TEXT("floats in range encode as integers (%s)"), *Error), FRammsRtpsCdr::Encode(FRammsRtpsTestFloatAsInt::StaticStruct(), &Floats, ERammsRtpsCdrVersion::Xcdr1, FloatBytes, &Error)))
+	{
+		FRammsRtpsTestFloatAsInt Back;
+		TestTrue(TEXT("and decode"), FRammsRtpsCdr::Decode(FRammsRtpsTestFloatAsInt::StaticStruct(), &Back, FloatBytes, &Error));
+		TestEqual(TEXT("12345.0 as a uint64 is 12345"), Back.AsU64, 12345.0);
+		TestEqual(TEXT("-7.0 as an int32 is -7"), Back.AsI32, -7.0);
+	}
+	const double OutOfRange[][2] = { { -1.0, 0.0 }, { 1e30, 0.0 }, { std::numeric_limits<double>::quiet_NaN(), 0.0 }, { 1.0, 1e12 }, { 1.0, -3e9 } };
+	for (const auto& Pair : OutOfRange)
+	{
+		Floats.AsU64 = Pair[0];
+		Floats.AsI32 = Pair[1];
+		TestFalse(FString::Printf(TEXT("(%g, %g) does not fit (uint64, int32)"), Pair[0], Pair[1]),
+			FRammsRtpsCdr::Encode(FRammsRtpsTestFloatAsInt::StaticStruct(), &Floats, ERammsRtpsCdrVersion::Xcdr1, FloatBytes, &Error));
+	}
+
+	// An integer field sent as a double: a NaN on the wire is refused rather than cast.
+	FRammsRtpsCdr::SetFieldWire(FRammsRtpsTestIntAsDouble::StaticStruct(), TEXT("Value"), ERammsRtpsWire::F64);
+	FRammsRtpsTestIntAsDouble IntIn;
+	IntIn.Value = 42;
+	TArray<uint8>			  IntBytes;
+	FRammsRtpsTestIntAsDouble IntOut;
+	TestTrue(TEXT("an int sent as a double round-trips"), FRammsRtpsCdr::Encode(FRammsRtpsTestIntAsDouble::StaticStruct(), &IntIn, ERammsRtpsCdrVersion::Xcdr1, IntBytes, &Error) && FRammsRtpsCdr::Decode(FRammsRtpsTestIntAsDouble::StaticStruct(), &IntOut, IntBytes, &Error) && IntOut.Value == 42);
+	const TArray<uint8> NaNBytes = { 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF8, 0x7F }; // CDR_LE, then a NaN
+	TestFalse(TEXT("a NaN does not decode into an int"), FRammsRtpsCdr::Decode(FRammsRtpsTestIntAsDouble::StaticStruct(), &IntOut, NaNBytes, &Error));
+
+	// A sequence count the bytes left cannot hold, at each element's fewest bytes (8 for a Time), is refused before
+	// anything is allocated: 100 claimed in 100 bytes.
+	TArray<uint8> Bomb = { 0x00, 0x01, 0x00, 0x00, 100, 0, 0, 0 };
+	Bomb.AddZeroed(100);
+	FRammsRtpsTestTimes Times;
+	Error.Reset();
+	TestFalse(TEXT("100 Times in 100 bytes do not decode"), FRammsRtpsCdr::Decode(FRammsRtpsTestTimes::StaticStruct(), &Times, Bomb, &Error));
+	TestTrue(FString::Printf(TEXT("refused at the count (%s)"), *Error), Error.Contains(TEXT("cannot fit")));
+	TestEqual(TEXT("nothing allocated"), Times.Items.Num(), 0);
 
 	// PLAIN_CDR2 (a final struct: no struct DHEADER) still delimits a collection of strings: the collection's own
 	// rule. { names: ["ab", "c"] }: DHEADER 18, count 2, "ab\0" (padded to 4), "c\0".

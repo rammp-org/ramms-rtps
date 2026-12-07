@@ -416,3 +416,32 @@ struct FRammsRtpsTestEmpties
 	UPROPERTY()
 	TArray<FRammsRtpsTestEmpty> Items;
 };
+
+/** Floating fields sent as integers (their wire types set in the test). */
+USTRUCT()
+struct FRammsRtpsTestFloatAsInt
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	double AsU64 = 0.0;
+	UPROPERTY()
+	double AsI32 = 0.0;
+};
+
+/** An integer field sent as a double (its wire type set in the test). */
+USTRUCT()
+struct FRammsRtpsTestIntAsDouble
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	int64 Value = 0;
+};
+
+/** A sequence of structs of 8 bytes at least each (Time: int32 + uint32). */
+USTRUCT()
+struct FRammsRtpsTestTimes
+{
+	GENERATED_BODY()
+	UPROPERTY()
+	TArray<FRammsRtpsTestTime> Items;
+};

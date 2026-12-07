@@ -12,6 +12,10 @@
 #include "UObject/TextProperty.h"
 #include "UObject/UnrealType.h"
 
+#include <cmath>
+#include <limits>
+#include <type_traits>
+
 namespace
 {
 	// --- Registries ------------------------------------------------------------------------------------------------
@@ -207,6 +211,47 @@ namespace
 		return FString::Printf(TEXT("%s (%s)"), *Prop->GetAuthoredName(), *Prop->GetCPPType());
 	}
 
+	/**
+	 * The fewest bytes a value of Prop takes on the wire (alignment and DHEADERs left out, so a lower bound): what a
+	 * sequence count is checked against before its elements are allocated, so a short, malformed sample cannot claim
+	 * more elements than it could hold. A string or a sequence is its 4-byte length at least.
+	 */
+	int64 MinWireSize(const FProperty* Prop, ERammsRtpsWire Wire, int32 Depth)
+	{
+		if (Depth > 32)
+		{
+			return 1;
+		}
+		if (IsScalar(Prop))
+		{
+			return WireSize(Wire != ERammsRtpsWire::Default ? Wire : NaturalWire(Prop));
+		}
+		if (Prop->IsA<FStrProperty>() || Prop->IsA<FNameProperty>() || Prop->IsA<FTextProperty>())
+		{
+			return 4;
+		}
+		if (const FArrayProperty* A = CastField<FArrayProperty>(Prop))
+		{
+			const int32 Fixed = FixedLength(Prop);
+			return Fixed > 0 ? Fixed * MinWireSize(A->Inner, Wire, Depth + 1) : 4;
+		}
+		if (const FStructProperty* S = CastField<FStructProperty>(Prop))
+		{
+			const ERammsRtpsWire Leaf = LeafWire(S->Struct);
+			if (Leaf != ERammsRtpsWire::Default)
+			{
+				return WireSize(Leaf);
+			}
+			int64 Sum = 0;
+			for (const FProperty* Member : WireOrder(S->Struct))
+			{
+				Sum += Member->ArrayDim * MinWireSize(Member, FieldWire(Member), Depth + 1);
+			}
+			return Sum;
+		}
+		return 1;
+	}
+
 	/** Whether Prop (with its wire override, if any) has a CDR form. */
 	bool CheckProperty(const FProperty* Prop, FString& Error, int32 Depth);
 
@@ -344,12 +389,26 @@ namespace
 		return N;
 	}
 
-	void WriteNumber(const FProperty* Prop, void* Addr, int64 Signed, uint64 Unsigned, double Floating, bool bFloating, bool bUnsigned)
+	/** Whether a floating value truncates into an integer type T without undefined behaviour: finite, and inside T's
+	 *  range (below 2^digits, and for an unsigned type not below 0). */
+	template <typename T>
+	bool FloatingFits(double Value)
+	{
+		if (!FMath::IsFinite(Value))
+		{
+			return false;
+		}
+		const double Limit = std::ldexp(1.0, std::numeric_limits<T>::digits); // 2^digits: T's max is one below
+		return Value < Limit && (std::is_signed_v<T> ? Value >= -Limit : Value >= 0.0);
+	}
+
+	/** False for a floating wire value an integer property cannot take (not finite, or past int64). */
+	bool WriteNumber(const FProperty* Prop, void* Addr, int64 Signed, uint64 Unsigned, double Floating, bool bFloating, bool bUnsigned)
 	{
 		if (const FBoolProperty* B = CastField<FBoolProperty>(Prop))
 		{
 			B->SetPropertyValue(Addr, bFloating ? Floating != 0.0 : (bUnsigned ? Unsigned != 0 : Signed != 0));
-			return;
+			return true;
 		}
 		const FNumericProperty* Num = NumericOf(Prop);
 		if (Num->IsFloatingPoint())
@@ -360,10 +419,19 @@ namespace
 		{
 			Num->SetIntPropertyValue(Addr, Unsigned);
 		}
+		else if (bFloating)
+		{
+			if (!FloatingFits<int64>(Floating))
+			{
+				return false;
+			}
+			Num->SetIntPropertyValue(Addr, static_cast<int64>(Floating));
+		}
 		else
 		{
-			Num->SetIntPropertyValue(Addr, bFloating ? static_cast<int64>(Floating) : Signed);
+			Num->SetIntPropertyValue(Addr, Signed);
 		}
+		return true;
 	}
 
 	template <typename T>
@@ -371,7 +439,7 @@ namespace
 	{
 		if (N.bFloating)
 		{
-			return true; // floating -> integer narrowing is the caller's choice (truncation)
+			return FloatingFits<T>(N.Floating); // truncated toward zero, as long as it fits
 		}
 		if (N.bUnsigned)
 		{
@@ -392,7 +460,8 @@ namespace
 	{
 		if (N.bFloating)
 		{
-			return static_cast<T>(N.Floating);
+			// Out of range is refused by InRange (the encode fails); this only keeps the cast defined meanwhile.
+			return FloatingFits<T>(N.Floating) ? static_cast<T>(N.Floating) : T(0);
 		}
 		return N.bUnsigned ? static_cast<T>(N.Unsigned) : static_cast<T>(N.Signed);
 	}
@@ -457,9 +526,9 @@ namespace
 					break;
 				case ERammsRtpsWire::U64:
 					// An int64 holding a uint64 (Blueprint has no uint64) carries its bits: values from 2^63 read as
-					// negative and go back out unchanged.
-					bOk = N.bFloating ? N.Floating >= 0.0 : true;
-					W.write_u64(N.bUnsigned ? N.Unsigned : static_cast<uint64>(N.Signed));
+					// negative and go back out unchanged. A floating value goes out as its own (truncated) value.
+					bOk = N.bFloating ? InRange<uint64>(N) : true;
+					W.write_u64(N.bFloating ? As<uint64>(N) : (N.bUnsigned ? N.Unsigned : static_cast<uint64>(N.Signed)));
 					break;
 				case ERammsRtpsWire::I64:
 					bOk = InRange<int64>(N);
@@ -681,10 +750,16 @@ namespace
 					WriteNumber(Prop, Addr, R.read_i64(), 0, 0.0, false, false);
 					break;
 				case ERammsRtpsWire::F32:
-					WriteNumber(Prop, Addr, 0, 0, static_cast<double>(R.read_f32()), true, false);
+					if (!WriteNumber(Prop, Addr, 0, 0, static_cast<double>(R.read_f32()), true, false))
+					{
+						return Fail(FString::Printf(TEXT("%s: the float on the wire does not fit an integer"), *Describe(Prop)));
+					}
 					break;
 				case ERammsRtpsWire::F64:
-					WriteNumber(Prop, Addr, 0, 0, R.read_f64(), true, false);
+					if (!WriteNumber(Prop, Addr, 0, 0, R.read_f64(), true, false))
+					{
+						return Fail(FString::Printf(TEXT("%s: the double on the wire does not fit an integer"), *Describe(Prop)));
+					}
 					break;
 				default:
 					return Fail(FString::Printf(TEXT("%s is not a number"), *Describe(Prop)));
@@ -729,9 +804,10 @@ namespace
 			{
 				const bool			 bPrimitive = IsPrimitiveElement(A->Inner);
 				const ERammsRtpsWire ElementWire = Wire != ERammsRtpsWire::Default ? Wire : NaturalWire(A->Inner);
-				const std::size_t	 MinSize = bPrimitive ? static_cast<std::size_t>(WireSize(ElementWire)) : (A->Inner->IsA<FStrProperty>() || A->Inner->IsA<FNameProperty>() || A->Inner->IsA<FTextProperty>() ? 4 : 1);
-				const int32			 Fixed = FixedLength(Prop);
-				uint32_t			 Count = 0;
+				// Each element's fewest bytes: a count the bytes left cannot hold is refused before anything is allocated.
+				const std::size_t MinSize = bPrimitive ? static_cast<std::size_t>(WireSize(ElementWire)) : static_cast<std::size_t>(FMath::Max<int64>(1, MinWireSize(A->Inner, Wire, 0)));
+				const int32		  Fixed = FixedLength(Prop);
+				uint32_t		  Count = 0;
 				if (Fixed > 0)
 				{
 					R.begin_array(bPrimitive);

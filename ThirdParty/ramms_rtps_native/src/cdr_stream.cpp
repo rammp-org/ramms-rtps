@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstdio>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -361,9 +362,11 @@ CdrReader::CdrReader(const uint8_t *data, std::size_t size)
     impl_->appendable = true;
     impl_->r2.emplace(payload, source);
     break;
-  default:
-    impl_->fail("unsupported encapsulation 0x" + std::to_string(id));
-    break;
+  default: {
+    char hex[8];
+    std::snprintf(hex, sizeof(hex), "%04x", static_cast<unsigned>(id));
+    impl_->fail(std::string("unsupported encapsulation 0x") + hex);
+  } break;
   }
 }
 
