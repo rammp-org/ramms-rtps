@@ -148,6 +148,8 @@ The test `Ramms.Rtps.Cdr.Generated` holds every generated struct to the native t
 
 The settings are Blueprint- and Python-visible (`unreal.get_default_object(unreal.RammsRtpsSettings)`); a change takes effect at the next play.
 
+A `-RammsRtpsDomain=` that is not a whole number (`abc`, `4x6`, empty) keeps the participant off and says why in the log and status, instead of joining some other domain (a lenient parse would make `abc` domain 0).
+
 The real robots use **domain 0**. Running the simulator there lets it reach a real robot on the
 same network, so the default is a sim-only domain. Domain 0 is still allowed for
 hardware-in-the-loop benches on an isolated network, with a warning (`Warn`) or silently
