@@ -32,12 +32,36 @@ void URammsRtpsPublisherComponent::BeginPlay()
 {
 	Super::BeginPlay();
 	bReady = false;
+	RAMMS_RTPS_FOLLOW_PARTICIPANT();
+	StartEndpoint();
+}
+
+void URammsRtpsPublisherComponent::OnRtpsStarted()
+{
+	if (HasBegunPlay())
+	{
+		StartEndpoint();
+	}
+}
+
+void URammsRtpsPublisherComponent::OnRtpsStopping()
+{
+	// The writer goes with the participant: none until it starts again.
+	bReady = false;
+}
+
+void URammsRtpsPublisherComponent::StartEndpoint()
+{
+	if (bReady)
+	{
+		return;
+	}
 	ResolvedTopic = RammsRtps::ResolveTopic(Topic, MessageType);
 	ResolvedTypeName = RammsRtps::ResolveTypeName(TypeName, MessageType, ResolvedTopic);
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	if (!Endpoints)
 	{
-		// RTPS off (the default): nothing to say.
+		// RTPS not running: made when it starts.
 		return;
 	}
 	FString Error;
@@ -73,7 +97,9 @@ void URammsRtpsPublisherComponent::BeginPlay()
 
 void URammsRtpsPublisherComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	// Its play is over: no more samples, even through a reference kept to it (the writer stays until play ends).
+	// Its play is over: no more samples, even through a reference kept to it (the writer stays while the participant
+	// runs, shared with any publisher of the topic).
+	RammsRtps::Unfollow(this);
 	bReady = false;
 	Super::EndPlay(EndPlayReason);
 }

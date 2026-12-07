@@ -11,7 +11,7 @@
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FRammsRtpsMessageEvent, const FInstancedStruct&, Message);
 
 /**
- * Subscribes to a topic on the simulator's RTPS participant and decodes each sample into Message Type (a C++ USTRUCT or
+ * Subscribes to a topic on the RTPS participant and decodes each sample into Message Type (a C++ USTRUCT or
  * a Blueprint struct; see FRammsRtpsCdr for how members map).
  *
  * Samples arrive on the game thread at the start of the world tick, before actors tick: On Message fires for each (or
@@ -97,9 +97,17 @@ protected:
 private:
 	void OnSample(TConstArrayView<uint8> Bytes);
 	bool Fail(const FString& Error);
+	void StartEndpoint();
+	void StopEndpoint();
+
+	UFUNCTION()
+	void OnRtpsStarted();
+	UFUNCTION()
+	void OnRtpsStopping();
 
 	FInstancedStruct Latest;
 	FString			 ResolvedTopic;
 	int32			 SubscriptionId = 0;
 	int32			 DecodeFailures = 0;
+	int32			 DroppedEarlier = 0; // by the endpoints, for subscriptions before this one (RTPS stopped since)
 };

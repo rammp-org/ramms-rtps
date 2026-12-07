@@ -3,7 +3,7 @@
 	"Version": 1,
 	"VersionName": "0.1",
 	"FriendlyName": "RAMMS RTPS",
-	"Description": "Hosts an RTPS (DDS) participant in the simulator, so robot software in C++ or Python (espp, ROS 2) discovers the simulated robot's sensors and actuators as it discovers the real robot's.",
+	"Description": "Joins an RTPS (DDS) network from Unreal, so the project talks to robot software in C++ or Python (espp, ROS 2) as the robots do: a participant the project starts, and components, interface profiles and C++, Blueprint and Python APIs to publish, subscribe, serve and call. It starts nothing by itself.",
 	"Category": "Robotics",
 	"CreatedBy": "RAMMP",
 	"CreatedByURL": "https://github.com/rammp-org",
@@ -17,12 +17,6 @@
 			"Type": "Runtime",
 			"LoadingPhase": "Default",
 			"PlatformAllowList": [ "Win64", "Linux", "LinuxArm64", "Mac" ]
-		}
-	],
-	"Plugins": [
-		{
-			"Name": "RammsCore",
-			"Enabled": true
 		}
 	]
 }

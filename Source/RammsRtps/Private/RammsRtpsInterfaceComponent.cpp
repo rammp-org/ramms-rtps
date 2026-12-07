@@ -7,7 +7,6 @@
 #include "GameFramework/PlayerController.h"
 #include "RammsRtpsComponentUtils.h"
 #include "RammsRtpsNative.h"
-#include "RammsRtpsWorldSubsystem.h"
 
 URammsRtpsInterfaceComponent::URammsRtpsInterfaceComponent()
 {
@@ -28,25 +27,6 @@ bool URammsRtpsInterfaceComponent::IsPlayingRobot() const
 	return Controller && Controller->GetPawn() == GetOwner();
 }
 
-FTransform URammsRtpsInterfaceComponent::GetOdomOrigin(const USceneComponent* Body)
-{
-	// The world's, kept across this robot's possessions (a new interface each time); this interface's own without one.
-	UWorld* World = GetWorld();
-	if (URammsRtpsWorldSubsystem* Worlds = World ? World->GetSubsystem<URammsRtpsWorldSubsystem>() : nullptr)
-	{
-		return Worlds->GetOdomOrigin(Body);
-	}
-	if (const FTransform* Origin = OdomOrigins.Find(Body))
-	{
-		return *Origin;
-	}
-	// odom: where the base was the first time, gravity-aligned (its heading only).
-	const FTransform Pose = Body ? Body->GetComponentTransform() : FTransform::Identity;
-	const FTransform Origin(FRotator(0.0, Pose.Rotator().Yaw, 0.0).Quaternion(), Pose.GetLocation());
-	OdomOrigins.Add(Body, Origin);
-	return Origin;
-}
-
 FString URammsRtpsInterfaceComponent::ApplyNamespace(const FString& Topic) const
 {
 	FString Out = Topic.Replace(TEXT("{ns}"), *Namespace.TrimStartAndEnd());
@@ -64,19 +44,46 @@ void URammsRtpsInterfaceComponent::BeginPlay()
 	Status.Reset();
 	Running.Reset();
 	Bindings.Reset();
-	OdomOrigins.Reset();
 	bPlaying = false;
-	if (!RammsRtps::EndpointsOf(this))
+	bStarted = false;
+	RAMMS_RTPS_FOLLOW_PARTICIPANT();
+	StartEndpoints();
+}
+
+void URammsRtpsInterfaceComponent::OnRtpsStarted()
+{
+	if (HasBegunPlay())
 	{
-		return; // RTPS off
+		StartEndpoints();
 	}
-	// A binding's Bind (or Resumed) may end this component's play (destroy its robot): then stop, as EndPlay has
-	// already cleaned up what was made.
-	const uint32					  Generation = PlayGeneration;
-	const URammsRtpsInterfaceProfile* Used = Profile ? Profile.Get() : URammsRtpsInterfaceProfile::GetBuiltInBaseProfile();
+}
+
+void URammsRtpsInterfaceComponent::OnRtpsStopping()
+{
+	StopEndpoints();
+}
+
+void URammsRtpsInterfaceComponent::StartEndpoints()
+{
+	if (bStarted || !RammsRtps::EndpointsToStartOn(this))
+	{
+		return; // running already, or RTPS not running: made when it starts
+	}
+	++PlayGeneration;
+	bStarted = true;
+	bPlaying = false; // UpdatePlaying, below, resumes the bindings if this robot plays the robot
+	Status.Reset();
+	if (!Profile)
+	{
+		Status.Add(TEXT("no Profile: nothing to run"));
+		return;
+	}
+	// A binding's Bind (or Resumed) may end this component's play (destroy its robot) or stop RTPS: then stop, as
+	// StopEndpoints has already cleaned up what was made.
+	const uint32 Generation = PlayGeneration;
 	// A copy: a Bind may edit the profile's endpoints (they are BlueprintReadWrite), which must not move the ones being
 	// started.
-	const TArray<FRammsRtpsProfileEndpoint> Specs = Used->Endpoints;
+	const TArray<FRammsRtpsProfileEndpoint> Specs = Profile->Endpoints;
 	for (const FRammsRtpsProfileEndpoint& Spec : Specs)
 	{
 		if (Spec.bEnabled)
@@ -93,13 +100,12 @@ void URammsRtpsInterfaceComponent::BeginPlay()
 	{
 		return;
 	}
-	UE_LOG(LogRammsRtps, Log, TEXT("%s: RTPS interface %s:\n  %s"), *GetNameSafe(GetOwner()), Profile ? *Profile->GetName() : TEXT("(built-in RAMMP base)"),
-		*FString::Join(Status, TEXT("\n  ")));
+	UE_LOG(LogRammsRtps, Log, TEXT("%s: RTPS interface %s:\n  %s"), *GetNameSafe(GetOwner()), *GetNameSafe(Profile), *FString::Join(Status, TEXT("\n  ")));
 }
 
 void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 {
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	const FString		 Label = Spec.Topic.IsEmpty() ? (Spec.MessageType ? Spec.MessageType->GetName() : FString(TEXT("?"))) : Spec.Topic;
 	auto				 Off = [this, &Label](const FString& Why) { Status.Add(FString::Printf(TEXT("%s: off: %s"), *Label, *Why)); };
 	if (!Endpoints)
@@ -238,6 +244,10 @@ URammsRtpsBinding* URammsRtpsInterfaceComponent::BindingOf(const FRunning& R) co
 
 void URammsRtpsInterfaceComponent::UpdatePlaying()
 {
+	if (!bStarted)
+	{
+		return; // no endpoints: playing starts (Resumed) once they are made
+	}
 	const bool bNow = IsPlayingRobot();
 	if (bNow == bPlaying)
 	{
@@ -325,7 +335,7 @@ void URammsRtpsInterfaceComponent::RetryServers()
 
 void URammsRtpsInterfaceComponent::BindServer(int32 RunningIndex)
 {
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	FRunning&			 R = Running[RunningIndex];
 	if (!Endpoints || R.ServerId != 0)
 	{
@@ -348,6 +358,18 @@ void URammsRtpsInterfaceComponent::BindServer(int32 RunningIndex)
 
 void URammsRtpsInterfaceComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	RammsRtps::Unfollow(this);
+	StopEndpoints();
+	Super::EndPlay(EndPlayReason);
+}
+
+void URammsRtpsInterfaceComponent::StopEndpoints()
+{
+	if (!bStarted)
+	{
+		return;
+	}
+	bStarted = false;
 	++PlayGeneration;
 	if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
 	{
@@ -368,6 +390,7 @@ void URammsRtpsInterfaceComponent::EndPlay(const EEndPlayReason::Type EndPlayRea
 	const bool									bWasPlaying = bPlaying;
 	Running.Reset();
 	Bindings.Reset();
+	Status.Reset();
 	bPlaying = false;
 	for (URammsRtpsBinding* Binding : Ending)
 	{
@@ -380,7 +403,6 @@ void URammsRtpsInterfaceComponent::EndPlay(const EEndPlayReason::Type EndPlayRea
 			Binding->Unbind();
 		}
 	}
-	Super::EndPlay(EndPlayReason);
 }
 
 bool URammsRtpsInterfaceComponent::CheckType(FRunning& R, const FInstancedStruct& Message, const UScriptStruct* Expected, const TCHAR* What)

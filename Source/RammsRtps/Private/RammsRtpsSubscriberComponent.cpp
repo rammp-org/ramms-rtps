@@ -22,11 +22,34 @@ bool URammsRtpsSubscriberComponent::Fail(const FString& Error)
 void URammsRtpsSubscriberComponent::BeginPlay()
 {
 	Super::BeginPlay();
+	RAMMS_RTPS_FOLLOW_PARTICIPANT();
+	StartEndpoint();
+}
+
+void URammsRtpsSubscriberComponent::OnRtpsStarted()
+{
+	if (HasBegunPlay())
+	{
+		StartEndpoint();
+	}
+}
+
+void URammsRtpsSubscriberComponent::OnRtpsStopping()
+{
+	StopEndpoint();
+}
+
+void URammsRtpsSubscriberComponent::StartEndpoint()
+{
+	if (SubscriptionId != 0)
+	{
+		return;
+	}
 	ResolvedTopic = RammsRtps::ResolveTopic(Topic, MessageType);
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	if (!Endpoints)
 	{
-		return; // RTPS off
+		return; // RTPS not running: made when it starts
 	}
 	const FString ResolvedTypeName = RammsRtps::ResolveTypeName(TypeName, MessageType, ResolvedTopic);
 	FString		  Error;
@@ -63,15 +86,23 @@ void URammsRtpsSubscriberComponent::BeginPlay()
 
 void URammsRtpsSubscriberComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	RammsRtps::Unfollow(this);
+	StopEndpoint();
+	Super::EndPlay(EndPlayReason);
+}
+
+void URammsRtpsSubscriberComponent::StopEndpoint()
+{
 	if (SubscriptionId != 0)
 	{
 		if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
 		{
+			// Kept: the next subscription (after RTPS starts again) counts from 0.
+			DroppedEarlier += Endpoints->Dropped(SubscriptionId);
 			Endpoints->Unsubscribe(SubscriptionId);
 		}
 		SubscriptionId = 0;
 	}
-	Super::EndPlay(EndPlayReason);
 }
 
 void URammsRtpsSubscriberComponent::OnSample(TConstArrayView<uint8> Bytes)
@@ -86,7 +117,7 @@ void URammsRtpsSubscriberComponent::OnSample(TConstArrayView<uint8> Bytes)
 	}
 	// Dropped: the ones that did not decode, and the endpoints' (past the per-frame limit, or superseded), either way.
 	const FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
-	DroppedCount = DecodeFailures + (Endpoints ? Endpoints->Dropped(SubscriptionId) : 0);
+	DroppedCount = DecodeFailures + DroppedEarlier + (Endpoints ? Endpoints->Dropped(SubscriptionId) : 0);
 	if (!bDecoded)
 	{
 		Fail(FString::Printf(TEXT("a sample on %s did not decode as %s: %s"), *ResolvedTopic, *MessageType->GetName(), *Error));

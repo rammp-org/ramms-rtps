@@ -36,6 +36,10 @@ public:
 	explicit FRammsRtpsEndpoints(ramms_rtps::Participant& InParticipant);
 	~FRammsRtpsEndpoints();
 
+	/** Hand out nothing more: what arrives is dropped, and a Drain under way (whose handler stopped the participant)
+	 *  returns after the handler it is in. The first step of stopping; destroying them tells pending calls. */
+	void Close();
+
 	/** A writer for Topic of TypeName. True when there is one already of that type and QoS (shared by every publisher
 	 *  component of the topic); false (Error says why) for another type or QoS, or a topic the typed C++ path has. */
 	bool AddWriter(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, FString& Error);
@@ -50,14 +54,14 @@ public:
 	/** Subscribe to Topic: one reader per topic, its samples handed to every subscription (which must agree on its type
 	 *  and QoS). Returns the subscription's id, or 0 (Error says why). */
 	int32 Subscribe(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, ERammsRtpsDelivery Delivery, int32 MaxPerFrame, FSampleHandler Handler, FString& Error);
-	/** Stop handing samples to the subscription. The reader stays until play ends. */
+	/** Stop handing samples to the subscription. The reader stays until the participant stops. */
 	void  Unsubscribe(int32 Id);
 	int32 MatchedWriters(const FString& Topic) const;
 	/** Samples dropped for the subscription: past its per-frame limit, or (LatestOnly) superseded in the frame. */
 	int32 Dropped(int32 Id) const;
 
 	/** Serve Service. Returns the server's id, or 0. One server per service at a time: the participant keeps a
-	 *  service's server until play ends, so a service whose server was removed (its component left play, a level
+	 *  service's server until it stops, so a service whose server was removed (its component left play, a level
 	 *  travelled) can be served again, with the same type name and band. */
 	int32 AddServiceServer(const FString& Service, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error);
 	/** Stop handing requests to the server: later requests go unanswered (the callers time out) until it is served

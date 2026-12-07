@@ -11,7 +11,7 @@
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FRammsRtpsRequestEvent, const FInstancedStruct&, Request, FRammsRtpsResponder, Responder);
 
 /**
- * Serves a ROS 2 service on the simulator's RTPS participant: each request is decoded into Request Type and handed to
+ * Serves a ROS 2 service on the RTPS participant: each request is decoded into Request Type and handed to
  * On Request with a responder; answer it with Respond (a struct of Response Type), then or later. ROS 2 clients
  * (rclcpp, rclpy, ros2 service call) and espp's ServiceClient call it alike.
  *
@@ -75,6 +75,13 @@ protected:
 private:
 	void OnRequestBytes(TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder);
 	bool Fail(const FString& Error);
+	void StartEndpoint();
+	void StopEndpoint();
+
+	UFUNCTION()
+	void OnRtpsStarted();
+	UFUNCTION()
+	void OnRtpsStopping();
 
 	int32 ServerId = 0;
 	bool  bWarnedUnbound = false;

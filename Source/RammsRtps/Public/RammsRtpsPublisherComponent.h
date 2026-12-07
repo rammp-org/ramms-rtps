@@ -11,11 +11,12 @@
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FRammsRtpsPublishTick);
 
 /**
- * Publishes a topic on the simulator's RTPS participant: any struct (a C++ USTRUCT or a Blueprint struct) encoded as
+ * Publishes a topic on the RTPS participant: any struct (a C++ USTRUCT or a Blueprint struct) encoded as
  * CDR, the ROS 2 / DDS wire format (see FRammsRtpsCdr for how members map).
  *
  * Set Topic and Message Type, then call Publish with a message of that type, or set Publish Rate and build the message
- * in On Publish. The writer is made at Begin Play and lasts until play ends.
+ * in On Publish. The writer is made while the participant runs (at Begin Play, or when it starts) and goes when it
+ * stops.
  */
 UCLASS(ClassGroup = (Ramms), meta = (BlueprintSpawnableComponent, DisplayName = "RTPS Publisher"))
 class RAMMSRTPS_API URammsRtpsPublisherComponent : public UActorComponent
@@ -98,6 +99,12 @@ protected:
 
 private:
 	bool Fail(const FString& Error);
+	void StartEndpoint();
+
+	UFUNCTION()
+	void OnRtpsStarted();
+	UFUNCTION()
+	void OnRtpsStopping();
 
 	FString ResolvedTopic;
 	FString ResolvedTypeName;

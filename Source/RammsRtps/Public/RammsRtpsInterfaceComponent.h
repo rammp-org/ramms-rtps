@@ -8,12 +8,14 @@
 #include "RammsRtpsInterfaceComponent.generated.h"
 
 /**
- * Runs an RTPS interface profile on a robot: makes each endpoint when play begins, and moves data through its binding:
- * publishing at its rate, handing received samples to the binding, answering requests.
+ * Runs an RTPS interface profile on a robot: makes each endpoint while the participant runs (from Begin Play, or from
+ * when it starts), and moves data through its binding: publishing at its rate, handing received samples to the binding,
+ * answering requests. When the participant stops, the endpoints go and the bindings are paused and unbound; they are
+ * made again when it starts.
  *
- * URammsRtpsWorldSubsystem gives the possessed robot one with the project's robot profile (the built-in RAMMP base,
- * unless Project Settings say otherwise); one can also be placed by hand. While it is not the possessed robot (Only
- * While Possessed) it neither publishes nor acts on what it receives, so one robot plays the robot at a time.
+ * Place one on a robot, or add one at run time: the project decides which robots get which profile. While it is not
+ * the possessed robot (Only While Possessed) it neither publishes nor acts on what it receives, so one robot plays the
+ * robot at a time.
  */
 UCLASS(ClassGroup = (Ramms), meta = (BlueprintSpawnableComponent, DisplayName = "RTPS Interface"))
 class RAMMSRTPS_API URammsRtpsInterfaceComponent : public UActorComponent
@@ -23,7 +25,7 @@ class RAMMSRTPS_API URammsRtpsInterfaceComponent : public UActorComponent
 public:
 	URammsRtpsInterfaceComponent();
 
-	/** The interface. Empty: the built-in RAMMP base (odometry, TF, IMU). */
+	/** The interface. Empty: nothing runs. */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "RTPS")
 	TObjectPtr<URammsRtpsInterfaceProfile> Profile;
 
@@ -52,10 +54,6 @@ public:
 	UFUNCTION(BlueprintPure, Category = "RTPS")
 	bool IsPlayingRobot() const;
 
-	/** The odom frame's origin for Body: where it was the first time one was asked for in this world (its heading only,
-	 *  gravity-aligned), shared so odometry and TF agree and kept across the robot's possessions (the world subsystem). */
-	FTransform GetOdomOrigin(const USceneComponent* Body);
-
 	/** "{ns}" replaced by Namespace, doubled slashes collapsed. */
 	FString ApplyNamespace(const FString& Topic) const;
 
@@ -83,7 +81,17 @@ private:
 		bool				   bWarnedType = false;
 	};
 
+	/** Make the profile's endpoints (Begin Play while the participant runs, or when it starts) / drop them and pause and
+	 *  unbind the bindings (when it stops, or at End Play). */
+	void StartEndpoints();
+	void StopEndpoints();
 	void Start(const FRammsRtpsProfileEndpoint& Spec);
+
+	UFUNCTION()
+	void OnRtpsStarted();
+	UFUNCTION()
+	void OnRtpsStopping();
+
 	/** Follow IsPlayingRobot: on becoming the robot, bindings resume and services are bound; on stopping, services
 	 *  are let go (another robot can then serve them). */
 	void UpdatePlaying();
@@ -100,11 +108,12 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<URammsRtpsBinding>> Bindings;
 
-	TArray<FRunning>										Running;
-	TMap<TWeakObjectPtr<const USceneComponent>, FTransform> OdomOrigins;
-	bool													bPlaying = false;
-	double													NextServerRetry = 0.0; // FPlatformTime::Seconds
-	/** Changes when play begins or ends: a binding's event may end this component's play (destroy its robot), and
-	 *  whoever called it must then stop touching Running. */
+	TArray<FRunning> Running;
+	bool			 bStarted = false; // StartEndpoints ran (and StopEndpoints has not since)
+	bool			 bPlaying = false;
+	double			 NextServerRetry = 0.0; // FPlatformTime::Seconds
+	/** Changes when its endpoints start or stop (play beginning or ending, the participant starting or stopping): a
+	 *  binding's event may end this component's play (destroy its robot) or stop RTPS, and whoever called it must then
+	 *  stop touching Running and the endpoints. */
 	uint32 PlayGeneration = 0;
 };
