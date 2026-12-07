@@ -54,8 +54,10 @@ void URammsRtpsWorldSubsystem::Tick(float DeltaTime)
 	{
 		return; // placed by hand
 	}
-	URammsRtpsBaseTopicsComponent* Component =
-		NewObject<URammsRtpsBaseTopicsComponent>(Pawn, TEXT("RammsRtpsBaseTopics"), RF_Transient);
+	// A unique name: the one added the last time this robot was possessed may still be waiting for the garbage
+	// collector under the plain name, and NewObject would rebuild that object in place.
+	const FName					   Name = MakeUniqueObjectName(Pawn, URammsRtpsBaseTopicsComponent::StaticClass(), TEXT("RammsRtpsBaseTopics"));
+	URammsRtpsBaseTopicsComponent* Component = NewObject<URammsRtpsBaseTopicsComponent>(Pawn, Name, RF_Transient);
 	Component->RegisterComponent();
 	Added = Component;
 	UE_LOG(LogRammsRtps, Log, TEXT("Added the base topics to %s"), *Pawn->GetName());

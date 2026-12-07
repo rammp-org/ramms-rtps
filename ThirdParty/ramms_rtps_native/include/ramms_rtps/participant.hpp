@@ -14,9 +14,10 @@
 // the caller's.
 //
 // Message types: the member templates are instantiated inside the library for
-// the rammp-rtps messages listed in CMakeLists.txt (RAMMS_RTPS_MESSAGES). Another
-// type links to nothing: add it there, or use the calls by topic and type name with
-// a CdrWriter (cdr_stream.hpp).
+// the rammp-rtps messages listed in CMakeLists.txt (RAMMS_RTPS_MESSAGES, one
+// generated msg_<Message>.cpp each). Another type links to nothing: add it
+// there, or use the calls by topic and type name with a CdrWriter
+// (cdr_stream.hpp).
 
 #pragma once
 

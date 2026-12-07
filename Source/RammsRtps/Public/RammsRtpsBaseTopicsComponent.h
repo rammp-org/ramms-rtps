@@ -81,6 +81,10 @@ private:
 	TWeakObjectPtr<URammsIMUSensorComponent> Imu;
 	TWeakObjectPtr<URammsRobotBaseComponent> RobotBase;
 	bool									 bReady = false;
+	// Per topic: a writer the participant refused leaves the other topics publishing.
+	bool bOdomReady = false;
+	bool bTfReady = false;
+	bool bImuReady = false;
 
 	bool	   bHaveOrigin = false;
 	FTransform OdomOrigin = FTransform::Identity;

@@ -118,18 +118,24 @@ bool URammsRtpsBaseTopicsComponent::Setup()
 		Rtps->ReleaseWriter(Name);
 		return false;
 	};
-	bool bOk = Writer(rammp::kBaseOdom);
-	bOk &= Writer(rammp::kTf);
-	if (Imu.IsValid())
+	// Each topic on its own: one that cannot be written (the pool is full) leaves the others publishing.
+	bOdomReady = BaseBody.IsValid() && Writer(rammp::kBaseOdom);
+	bTfReady = BaseBody.IsValid() && Writer(rammp::kTf);
+	bImuReady = Imu.IsValid() && Writer(rammp::kBaseImu);
+	if (BaseBody.IsValid() && (!bOdomReady || !bTfReady))
 	{
-		bOk &= Writer(rammp::kBaseImu);
+		UE_LOG(LogRammsRtps, Warning, TEXT("%s: the participant refused a writer for %s (see the log)"), *GetNameSafe(Owner),
+			!bOdomReady && !bTfReady ? TEXT("rt/base/odom and rt/tf") : (!bOdomReady ? TEXT("rt/base/odom") : TEXT("rt/tf")));
+	}
+	if (Imu.IsValid() && !bImuReady)
+	{
+		UE_LOG(LogRammsRtps, Warning, TEXT("%s: the participant refused a writer for rt/base/imu (see the log)"), *GetNameSafe(Owner));
 	}
 
-	UE_LOG(LogRammsRtps, Log, TEXT("%s: publishing rt/base/odom and rt/tf from %s%s at %.0f Hz"), *GetNameSafe(Owner),
-		BaseBody.IsValid() ? *BaseBody->GetName() : TEXT("(none)"),
-		Imu.IsValid() ? *FString::Printf(TEXT(", rt/base/imu from %s"), *Imu->GetName()) : TEXT(" (no IMU)"),
-		PublishRateHz);
-	return bOk && BaseBody.IsValid();
+	UE_LOG(LogRammsRtps, Log, TEXT("%s: publishing%s%s%s from %s at %.0f Hz"), *GetNameSafe(Owner), bOdomReady ? TEXT(" rt/base/odom") : TEXT(""),
+		bTfReady ? TEXT(" rt/tf") : TEXT(""), bImuReady ? *FString::Printf(TEXT(" rt/base/imu (%s)"), *Imu->GetName()) : TEXT(" (no rt/base/imu)"),
+		BaseBody.IsValid() ? *BaseBody->GetName() : TEXT("(no base body)"), PublishRateHz);
+	return bOdomReady || bTfReady || bImuReady;
 #else
 	return false;
 #endif
@@ -211,7 +217,7 @@ void URammsRtpsBaseTopicsComponent::PublishOdometry()
 #if RAMMS_RTPS_WITH_NATIVE
 	const USceneComponent*	 Body = BaseBody.Get();
 	ramms_rtps::Participant* Participant = Subsystem.IsValid() ? Subsystem->GetParticipant() : nullptr;
-	if (!Body || !Participant)
+	if (!Body || !Participant || (!bOdomReady && !bTfReady))
 	{
 		return;
 	}
@@ -222,6 +228,14 @@ void URammsRtpsBaseTopicsComponent::PublishOdometry()
 		// odom: where the base started, gravity-aligned (its heading only).
 		OdomOrigin = FTransform(FRotator(0.0, Pose.Rotator().Yaw, 0.0).Quaternion(), Pose.GetLocation());
 		bHaveOrigin = true;
+	}
+	if (bHavePrevious && Time < PreviousPoseTime)
+	{
+		// The clock went back (the physics was reset, or it switched from game time to the robot's): start the
+		// differencing again rather than freeze it, then jump.
+		bHavePrevious = false;
+		LinearVelocityBody = FVector::ZeroVector;
+		AngularVelocityBody = FVector::ZeroVector;
 	}
 	if (bHavePrevious && Time > PreviousPoseTime)
 	{
@@ -249,7 +263,7 @@ void URammsRtpsBaseTopicsComponent::PublishOdometry()
 	Odom.pose.pose.orientation = ToRosQuaternion(InOdom.GetRotation());
 	Odom.twist.twist.linear = ToRosVector(LinearVelocityBody, 0.01);
 	Odom.twist.twist.angular = ToRosAngularVelocity(AngularVelocityBody);
-	const bool bOdom = Participant->publish(rammp::kBaseOdom, Odom);
+	const bool bOdom = bOdomReady && Participant->publish(rammp::kBaseOdom, Odom);
 
 	rammp::TFMessage		 Tf{};
 	rammp::TransformStamped& OdomToBase = Tf.transforms.emplace_back();
@@ -259,9 +273,9 @@ void URammsRtpsBaseTopicsComponent::PublishOdometry()
 	const rammp::Point Position = ToRosPoint(InOdom.GetLocation());
 	OdomToBase.transform.translation = { Position.x, Position.y, Position.z };
 	OdomToBase.transform.rotation = ToRosQuaternion(InOdom.GetRotation());
-	const bool bTf = Participant->publish(rammp::kTf, Tf);
+	const bool bTf = bTfReady && Participant->publish(rammp::kTf, Tf);
 
-	if (bOdom && bTf)
+	if (bOdom || bTf)
 	{
 		++OdometrySent;
 	}
@@ -273,7 +287,7 @@ void URammsRtpsBaseTopicsComponent::PublishImu()
 #if RAMMS_RTPS_WITH_NATIVE
 	const URammsIMUSensorComponent* Sensor = Imu.Get();
 	ramms_rtps::Participant*		Participant = Subsystem.IsValid() ? Subsystem->GetParticipant() : nullptr;
-	if (!Sensor || !Participant)
+	if (!Sensor || !Participant || !bImuReady)
 	{
 		return;
 	}

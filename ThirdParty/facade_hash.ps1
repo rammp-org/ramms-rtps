@@ -1,11 +1,14 @@
 # The facade's source hash, as RammsRtps.Build.cs computes it (FacadeHash there): SHA-256
-# over every file under ramms_rtps_native, in ordinal order of the '/'-separated relative
-# path, each as its path, a newline, then its bytes. Keep the two in step.
+# over every file under ramms_rtps_native (hidden ones included; none under a folder or named
+# with a leading dot, such as .vs or .clang-format), in ordinal order of the '/'-separated
+# relative path, each as its path, a newline, then its bytes. Keep the two in step.
 function Get-FacadeHash([string] $facadeDir) {
   $root = (Resolve-Path $facadeDir).Path.TrimEnd('\', '/')
   $rels = [System.Collections.Generic.List[string]]::new()
-  Get-ChildItem -Path $root -Recurse -File |
-    ForEach-Object { $rels.Add($_.FullName.Substring($root.Length + 1).Replace('\', '/')) }
+  Get-ChildItem -Path $root -Recurse -File -Force |
+    ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\', '/') } |
+    Where-Object { -not ($_.Split('/') | Where-Object { $_.StartsWith('.') }) } |
+    ForEach-Object { $rels.Add($_) }
   $rels.Sort([System.StringComparer]::Ordinal)
   $stream = New-Object System.IO.MemoryStream
   foreach ($rel in $rels) {

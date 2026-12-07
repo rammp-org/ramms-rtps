@@ -109,7 +109,10 @@ Import-VcVars
 
 $build = Join-Path $here "build/$Platform"
 $install = Join-Path $here "install/$Platform"
-if (Test-Path $install) { Remove-Item -Recurse -Force $install }
+# Installed into a staging folder and swapped in only once everything succeeded: a failed
+# build keeps the working install (rather than leaving none, which compiles RTPS out).
+$staging = Join-Path $here "install/$Platform.staging"
+if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
 
 $facade = Join-Path $here "ramms_rtps_native"
 Invoke-Checked "configure" {
@@ -117,7 +120,7 @@ Invoke-Checked "configure" {
     "-DESPP_SOURCE_DIR=$espp" "-DRAMMP_RTPS_SOURCE_DIR=$rammpRtps" "-DCMAKE_INSTALL_PREFIX=$install"
 }
 Invoke-Checked "build" { cmake --build $build --parallel }
-Invoke-Checked "install" { cmake --install $build }
+Invoke-Checked "install" { cmake --install $build --prefix $staging }
 
 # --- record what was built (RammsRtps.Build.cs reads this) --------------------------------
 . (Join-Path $here "facade_hash.ps1")
@@ -127,6 +130,8 @@ $lines = @(
   "RAMMP_RTPS_REF=$rammpHead",
   "FACADE_HASH=$facadeHash",
   "UNPINNED=$([int][bool]$unpinned)")
-Set-Content -Path (Join-Path $install "INSTALLED.txt") -Value $lines -Encoding ascii
+Set-Content -Path (Join-Path $staging "INSTALLED.txt") -Value $lines -Encoding ascii
+if (Test-Path $install) { Remove-Item -Recurse -Force $install }
+Move-Item -Path $staging -Destination $install
 Write-Host "Installed $Platform into $install"
 $lines | ForEach-Object { Write-Host "  $_" }
