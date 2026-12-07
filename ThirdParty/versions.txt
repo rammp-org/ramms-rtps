@@ -6,7 +6,7 @@
 # (esp-cpp/espp#981, the runtime domain id, is in no release tag yet).
 # .github/workflows/bump-espp.yml proposes the latest one each week, as a pull request.
 ESPP_REPOSITORY=https://github.com/esp-cpp/espp.git
-ESPP_REF=3ce46c5feb1499be40c36c856ab3e7fb52162315
+ESPP_REF=57d2e5a5b629486285785d77635abe5101f6b4f8
 
 # rammp-rtps: the RAMMP robots' topic and type catalogue (header-only C++20 structs).
 RAMMP_RTPS_REPOSITORY=https://github.com/rammp-org/rammp-rtps.git
