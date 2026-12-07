@@ -59,16 +59,20 @@ namespace
 	/** Shared with the callbacks, which may outlive the endpoints (espp stops after them): closing it drops what still comes. */
 	struct FInbox
 	{
-		// Samples and requests waiting for the next drain, at most: a flood between two frames is cut here, not in
-		// memory.
+		// Samples waiting for the next drain, at most: a flood between two frames is cut here, not in memory.
 		static constexpr int32 MaxPending = 20000;
+		// Requests, on their own budget: a flood of samples cannot crowd out a call to a service the sim serves.
+		static constexpr int32 MaxPendingRequests = 4096;
 
 		TQueue<FInbound, EQueueMode::Mpsc> Queue;
+		TQueue<FInbound, EQueueMode::Mpsc> Requests;
 		// Replies and abandoned calls: a queue of their own, never cut (at most one each per call sent), and drained
 		// before the samples, so a flood of samples cannot cost a call its reply.
 		TQueue<FInbound, EQueueMode::Mpsc> Completions;
 		std::atomic<int32>				   Pending{ 0 };
+		std::atomic<int32>				   PendingRequests{ 0 };
 		std::atomic<int32>				   Overflowed{ 0 };
+		std::atomic<int32>				   OverflowedRequests{ 0 };
 		std::atomic<bool>				   bOpen{ true };
 
 		void Push(FInbound&& Item)
@@ -82,13 +86,16 @@ namespace
 				Completions.Enqueue(MoveTemp(Item));
 				return;
 			}
-			if (Pending.fetch_add(1, std::memory_order_relaxed) >= MaxPending)
+			const bool			bRequest = Item.Kind == FInbound::EKind::Request;
+			std::atomic<int32>& Count = bRequest ? PendingRequests : Pending;
+			const int32			Limit = bRequest ? MaxPendingRequests : MaxPending;
+			if (Count.fetch_add(1, std::memory_order_relaxed) >= Limit)
 			{
-				Pending.fetch_sub(1, std::memory_order_relaxed);
-				Overflowed.fetch_add(1, std::memory_order_relaxed);
+				Count.fetch_sub(1, std::memory_order_relaxed);
+				(bRequest ? OverflowedRequests : Overflowed).fetch_add(1, std::memory_order_relaxed);
 				return;
 			}
-			Queue.Enqueue(MoveTemp(Item));
+			(bRequest ? Requests : Queue).Enqueue(MoveTemp(Item));
 		}
 	};
 } // namespace
@@ -126,6 +133,9 @@ struct FRammsRtpsEndpoints::FImpl
 		FString		  TypeName;
 		FRammsRtpsQos Qos;
 		int32		  Key = 0;
+		// The engine keeps a reader until play ends: with no subscriber left its samples are not queued at all, so a
+		// topic nobody listens to uses none of the inbox.
+		TSharedRef<std::atomic<bool>, ESPMode::ThreadSafe> Wanted = MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(true);
 	};
 	TMap<FString, FReader>	   Readers;
 	TMap<int32, FString>	   ReaderTopics; // key -> topic
@@ -295,22 +305,28 @@ int32 FRammsRtpsEndpoints::Subscribe(const FString& Topic, const FString& TypeNa
 	{
 		const int32 Key = Impl->NextKey++;
 		// The callback keeps the inbox alive: espp may still call it while the participant stops, after the endpoints are gone.
-		TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = Impl->Inbox;
-		auto									OnSample = [Inbox, Key](const uint8_t* Data, std::size_t Size) {
-			   FInbound Item;
-			   Item.Kind = FInbound::EKind::Sample;
-			   Item.Key = Key;
-			   Item.Bytes.Append(Data, static_cast<int32>(Size));
-			   Inbox->Push(MoveTemp(Item));
+		TSharedRef<FInbox, ESPMode::ThreadSafe>			   Inbox = Impl->Inbox;
+		TSharedRef<std::atomic<bool>, ESPMode::ThreadSafe> Wanted = MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(true);
+		auto											   OnSample = [Inbox, Key, Wanted](const uint8_t* Data, std::size_t Size) {
+			  if (!Wanted->load(std::memory_order_acquire))
+			  {
+				  return; // nobody subscribes now
+			  }
+			  FInbound Item;
+			  Item.Kind = FInbound::EKind::Sample;
+			  Item.Key = Key;
+			  Item.Bytes.Append(Data, static_cast<int32>(Size));
+			  Inbox->Push(MoveTemp(Item));
 		};
 		if (!Impl->Participant.add_reader(TCHAR_TO_UTF8(*Topic), TCHAR_TO_UTF8(*TypeName), std::move(OnSample), ToOptions(Qos)))
 		{
 			Error = FString::Printf(TEXT("the participant refused a reader for %s (%s): see the log"), *Topic, *TypeName);
 			return 0;
 		}
-		Reader = &Impl->Readers.Add(Topic, { TypeName, Qos, Key });
+		Reader = &Impl->Readers.Add(Topic, { TypeName, Qos, Key, Wanted });
 		Impl->ReaderTopics.Add(Key, Topic);
 	}
+	Reader->Wanted->store(true, std::memory_order_release);
 	const int32			  Id = Impl->NextKey++;
 	FImpl::FSubscription& Sub = Impl->Subscriptions.Add(Id);
 	Sub.Topic = Topic;
@@ -322,7 +338,22 @@ int32 FRammsRtpsEndpoints::Subscribe(const FString& Topic, const FString& TypeNa
 
 void FRammsRtpsEndpoints::Unsubscribe(int32 Id)
 {
-	Impl->Subscriptions.Remove(Id);
+	FImpl::FSubscription Gone;
+	if (!Impl->Subscriptions.RemoveAndCopyValue(Id, Gone))
+	{
+		return;
+	}
+	for (const TPair<int32, FImpl::FSubscription>& Sub : Impl->Subscriptions)
+	{
+		if (Sub.Value.Topic == Gone.Topic)
+		{
+			return; // still listened to
+		}
+	}
+	if (FImpl::FReader* Reader = Impl->Readers.Find(Gone.Topic))
+	{
+		Reader->Wanted->store(false, std::memory_order_release);
+	}
 }
 
 int32 FRammsRtpsEndpoints::MatchedWriters(const FString& Topic) const
@@ -441,9 +472,21 @@ void FRammsRtpsEndpoints::Discard(const FRammsRtpsResponder& Responder)
 int64 FRammsRtpsEndpoints::Call(const FString& ServiceAsGiven, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done)
 {
 	const FString Service = CanonicalServiceName(ServiceAsGiven);
-	// One timeout for both the native client and the deadline: 0.1 s to an hour.
-	const double								Timeout = FMath::Clamp(TimeoutSeconds, 0.1, 3600.0);
-	const uint32								TimeoutMs = static_cast<uint32>(Timeout * 1000.0);
+	// The call's own timeout (0.1 s to an hour) is its deadline, enforced here. The native client's, which only has
+	// to outlast it, is the next of a few steps up: one client per step, not per timeout, so varied timeouts neither
+	// pile up clients nor pay a fresh discovery each.
+	const double	 Timeout = FMath::Clamp(TimeoutSeconds, 0.1, 3600.0);
+	constexpr double Steps[] = { 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0, 3600.0 };
+	double			 ClientTimeout = Steps[UE_ARRAY_COUNT(Steps) - 1];
+	for (const double Step : Steps)
+	{
+		if (Timeout <= Step)
+		{
+			ClientTimeout = Step;
+			break;
+		}
+	}
+	const uint32								TimeoutMs = static_cast<uint32>(ClientTimeout * 1000.0);
 	const FString								ClientKey = FString::Printf(TEXT("%s|%s|%u"), *Service, *TypeName, TimeoutMs);
 	std::shared_ptr<ramms_rtps::ServiceClient>* Client = Impl->Clients.Find(ClientKey);
 	if (!Client)
@@ -501,47 +544,45 @@ void FRammsRtpsEndpoints::Drain()
 	};
 	DrainCompletions();
 
+	// Requests, all of them (at most MaxPendingRequests wait, on their own budget).
+	FInbound Item;
+	while (Inbox->Requests.Dequeue(Item))
+	{
+		Inbox->PendingRequests.fetch_sub(1, std::memory_order_relaxed);
+		// Only the binding it arrived under answers it: one that ended before this drain took its requests with it,
+		// and its replacement does not answer them.
+		const FImpl::FServer* Server = I.Servers.Find(Item.Key);
+		if (Server && Server->Handler && Item.Binding != 0 && Item.Binding == Server->Binding)
+		{
+			// Unique across every endpoints instance (every play): a responder kept from an earlier play cannot answer
+			// this one's request.
+			const int64 ResponderId = GNextResponderId.fetch_add(1, std::memory_order_relaxed);
+			I.Responders.Add(ResponderId, { Item.Responder, Server->Binding });
+			FRammsRtpsResponder Responder;
+			Responder.Id = ResponderId;
+			Responder.Server = Server->Binding;
+			const FRequestHandler Handler = Server->Handler; // the handler may add or remove servers
+			Handler(Item.Bytes, Responder);
+		}
+	}
+	if (const int32 Overflowed = Inbox->OverflowedRequests.exchange(0); Overflowed > 0)
+	{
+		UE_LOG(LogRammsRtps, Warning, TEXT("RTPS: %d service requests dropped: more than %d arrived between two frames"), Overflowed, FInbox::MaxPendingRequests);
+	}
+
 	// Samples are grouped per reader, so each subscription sees this frame's in order and its limit applies to them.
 	// At most MaxDrainPerCall items a call: a flood cannot hold the game thread, and what is left waits a frame.
 	TMap<int32, TArray<TArray<uint8>>> Samples;
-	FInbound						   Item;
 	int32							   Drained = 0;
 	while (Drained < MaxDrainPerCall && Inbox->Queue.Dequeue(Item))
 	{
 		++Drained;
 		Inbox->Pending.fetch_sub(1, std::memory_order_relaxed);
-		switch (Item.Kind)
-		{
-			case FInbound::EKind::Sample:
-				Samples.FindOrAdd(Item.Key).Add(MoveTemp(Item.Bytes));
-				break;
-			case FInbound::EKind::Request:
-			{
-				// Only the binding it arrived under answers it: one that ended before this drain took its requests
-				// with it, and its replacement does not answer them.
-				const FImpl::FServer* Server = I.Servers.Find(Item.Key);
-				if (Server && Server->Handler && Item.Binding != 0 && Item.Binding == Server->Binding)
-				{
-					// Unique across every endpoints instance (every play): a responder kept from an earlier play
-					// cannot answer this one's request.
-					const int64 ResponderId = GNextResponderId.fetch_add(1, std::memory_order_relaxed);
-					I.Responders.Add(ResponderId, { Item.Responder, Server->Binding });
-					FRammsRtpsResponder Responder;
-					Responder.Id = ResponderId;
-					Responder.Server = Server->Binding;
-					const FRequestHandler Handler = Server->Handler; // the handler may add or remove servers
-					Handler(Item.Bytes, Responder);
-				}
-				break;
-			}
-			case FInbound::EKind::Reply:
-			case FInbound::EKind::Abandon:
-				break; // in Completions
-		}
+		Samples.FindOrAdd(Item.Key).Add(MoveTemp(Item.Bytes));
 	}
 	if (const int32 Overflowed = Inbox->Overflowed.exchange(0); Overflowed > 0)
 	{
-		UE_LOG(LogRammsRtps, Warning, TEXT("RTPS: %d samples or requests dropped: more than %d arrived between two frames"), Overflowed, FInbox::MaxPending);
+		UE_LOG(LogRammsRtps, Warning, TEXT("RTPS: %d samples dropped: more than %d arrived between two frames"), Overflowed, FInbox::MaxPending);
 	}
 
 	for (TPair<int32, TArray<TArray<uint8>>>& Arrived : Samples)

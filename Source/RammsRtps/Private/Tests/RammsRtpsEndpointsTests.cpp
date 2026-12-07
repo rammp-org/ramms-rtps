@@ -20,8 +20,9 @@
 	#include "Tests/RammsRtpsTestMessages.h"
 
 	#include <atomic>
-	#include <mutex>
-	#include <optional>
+	#include "HAL/CriticalSection.h"
+	#include "Misc/Optional.h"
+	#include "Misc/ScopeLock.h"
 
 namespace RammsRtpsEndpointsTest
 {
@@ -116,11 +117,11 @@ bool FRammsRtpsEndpointsLoopback::RunTest(const FString& Parameters)
 		TestTrue(TEXT("the JointState mirror encodes"), FRammsRtpsCdr::Encode(FRammsRtpsTestJointState::StaticStruct(), &Joints, ERammsRtpsCdrVersion::Xcdr1, JointBytes, &Error));
 		TestTrue(FString::Printf(TEXT("sim adds a JointState writer (%s)"), *Error),
 			Endpoints.AddWriter(TEXT("rt/base/joint_states"), UTF8_TO_TCHAR(rammp::kBaseJointStates.type), Qos, Error));
-		std::mutex		  PeerMutex;
+		FCriticalSection  PeerMutex;
 		rammp::JointState PeerJoints{};
 		std::atomic<int>  PeerJointCount{ 0 };
 		Peer.add_reader(rammp::kBaseJointStates, [&](const rammp::JointState& Msg) {
-			std::lock_guard<std::mutex> Lock(PeerMutex);
+			FScopeLock Lock(&PeerMutex);
 			PeerJoints = Msg;
 			++PeerJointCount;
 		});
@@ -217,7 +218,7 @@ bool FRammsRtpsEndpointsLoopback::RunTest(const FString& Parameters)
 		// 2.
 		if (TestTrue(TEXT("the peer received the sim's JointState"), PeerJointCount > 0))
 		{
-			std::lock_guard<std::mutex> Lock(PeerMutex);
+			FScopeLock Lock(&PeerMutex);
 			TestEqual(TEXT("names"), static_cast<int32>(PeerJoints.name.size()), 2);
 			TestTrue(TEXT("name[1]"), PeerJoints.name.size() == 2 && PeerJoints.name[1] == "right_wheel");
 			TestTrue(TEXT("position[1]"), PeerJoints.position.size() == 2 && PeerJoints.position[1] == -3.5);
@@ -334,13 +335,13 @@ bool FRammsRtpsEndpointsServices::RunTest(const FString& Parameters)
 		// 3. The peer's server appears 1 s into a 2 s call, takes the request, and answers after the deadline, while the
 		// game thread is stalled (no drain). espp's own request timeout runs from the send (>= 1 s in), so the reply
 		// still arrives; the next drain must fail the call rather than report it answered.
-		std::mutex									HeldMutex;
-		std::optional<ramms_rtps::ServiceResponder> Held;
-		std::atomic<bool>							bPeerGotLate{ false };
-		bool										bLateDone = false;
-		bool										bLateOk = true;
-		FString										LateError;
-		const double								CallTime = FPlatformTime::Seconds();
+		FCriticalSection						HeldMutex;
+		TOptional<ramms_rtps::ServiceResponder> Held;
+		std::atomic<bool>						bPeerGotLate{ false };
+		bool									bLateDone = false;
+		bool									bLateOk = true;
+		FString									LateError;
+		const double							CallTime = FPlatformTime::Seconds();
 		Endpoints.Call(Late, TimeService, EncodeTime(5, 0), 2.0, [&](bool bReplyOk, TConstArrayView<uint8>, const FString& Why) {
 			bLateDone = true;
 			bLateOk = bReplyOk;
@@ -352,8 +353,8 @@ bool FRammsRtpsEndpointsServices::RunTest(const FString& Parameters)
 			if (!bLateServed && FPlatformTime::Seconds() >= CallTime + 1.0)
 			{
 				bLateServed = Peer.add_service_server(TCHAR_TO_UTF8(Late), TCHAR_TO_UTF8(TimeService), [&](const uint8_t*, std::size_t, ramms_rtps::ServiceResponder Responder) {
-					std::lock_guard<std::mutex> Lock(HeldMutex);
-					Held.emplace(std::move(Responder));
+					FScopeLock Lock(&HeldMutex);
+					Held.Emplace(MoveTemp(Responder));
 					bPeerGotLate = true;
 				});
 				TestTrue(TEXT("the peer serves the late service"), bLateServed);
@@ -379,8 +380,8 @@ bool FRammsRtpsEndpointsServices::RunTest(const FString& Parameters)
 		{
 			FPlatformProcess::Sleep(static_cast<float>(FMath::Max(0.0, CallTime + 2.1 - FPlatformTime::Seconds()))); // past the deadline, no drain
 			{
-				std::lock_guard<std::mutex> Lock(HeldMutex);
-				const std::vector<uint8_t>	Reply = PeerTime(6, 0);
+				FScopeLock				   Lock(&HeldMutex);
+				const std::vector<uint8_t> Reply = PeerTime(6, 0);
 				Held->reply(Reply.data(), Reply.size());
 			}
 			FPlatformProcess::Sleep(0.2f);
