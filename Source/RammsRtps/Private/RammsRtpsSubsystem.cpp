@@ -67,7 +67,13 @@ FRammsRtpsParticipantOptions URammsRtpsSubsystem::GetDefaultOptions()
 	{
 		// Not the setting's domain either: a mistyped override is not what was asked for.
 		Options.DomainId = INDEX_NONE;
-		UE_LOG(LogRammsRtps, Error, TEXT("-RammsRtpsDomain=%s is not a domain id: these options will not start a participant"), *DomainText);
+		// Once (a Blueprint pure node runs this each time its pin is read).
+		static FString Logged;
+		if (Logged != DomainText)
+		{
+			Logged = DomainText;
+			UE_LOG(LogRammsRtps, Error, TEXT("-RammsRtpsDomain=%s is not a domain id: these options will not start a participant"), *DomainText);
+		}
 	}
 	FParse::Value(CommandLine, TEXT("RammsRtpsInterface="), Options.InterfaceAddress, /*bShouldStopOnSeparator=*/false);
 	FString Policy;
@@ -103,7 +109,7 @@ bool URammsRtpsSubsystem::ParseDomainId(const FString& Text, int32& Out)
 void URammsRtpsSubsystem::Deinitialize()
 {
 	bDeinitializing = true;
-	PendingStart.Reset();
+	Pending = EPendingRequest::None;
 	StopNow();
 	Super::Deinitialize();
 }
@@ -116,51 +122,106 @@ bool URammsRtpsSubsystem::Start(const FRammsRtpsParticipantOptions& Options)
 	}
 	if (bStopping)
 	{
-		// From On Stopping: started once the stop under way has finished.
-		PendingStart = Options;
+		// From On Stopping: done once the stop under way has finished (the latest Start or Stop made meanwhile wins).
+		Pending = EPendingRequest::Start;
+		PendingOptions = Options;
 		return false;
 	}
+	if (Participant.IsValid() && Options == ActiveOptions && IsRunning())
+	{
+		return true;
+	}
+	// Refused before anything stops: options that cannot start leave a running participant running.
+	FString Why;
+	if (!CanStart(Options, Why))
+	{
+		const bool bRefuse = Options.DomainId == 0 && Options.DomainZeroPolicy == ERammsRtpsDomainZeroPolicy::Refuse;
+		StatusText = Participant.IsValid() ? FString::Printf(TEXT("RTPS: running on domain %d; not started with the new options: %s"), ActiveOptions.DomainId, *Why)
+										   : FString::Printf(TEXT("RTPS: not started: %s"), *Why);
+		if (bRefuse)
+		{
+			UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *StatusText);
+		}
+		else
+		{
+			UE_LOG(LogRammsRtps, Error, TEXT("%s"), *StatusText);
+		}
+		return false;
+	}
+	FRammsRtpsParticipantOptions Wanted = Options;
 	if (Participant.IsValid())
 	{
-		if (Options == ActiveOptions && IsRunning())
-		{
-			return true;
-		}
+		Pending = EPendingRequest::None;
 		StopNow(); // other options: leave first
-		PendingStart.Reset();
+		const EPendingRequest Meanwhile = Pending;
+		Pending = EPendingRequest::None;
+		if (Meanwhile == EPendingRequest::Stop)
+		{
+			return false; // a Stop from On Stopping: it stays stopped
+		}
+		if (Meanwhile == EPendingRequest::Start)
+		{
+			Wanted = PendingOptions; // a Start from On Stopping: the latest wins
+		}
 	}
-	return StartNow(Options);
+	return StartNow(Wanted);
 }
 
 void URammsRtpsSubsystem::Stop()
 {
+	if (bStopping)
+	{
+		// From On Stopping: it stays stopped, whatever was asked before (the latest request wins).
+		Pending = EPendingRequest::Stop;
+		return;
+	}
+	Pending = EPendingRequest::None;
 	StopNow();
-	if (PendingStart.IsSet() && !bStopping && !bDeinitializing)
+	const EPendingRequest Meanwhile = Pending;
+	Pending = EPendingRequest::None;
+	if (Meanwhile == EPendingRequest::Start && !bDeinitializing)
 	{
 		// A Start from On Stopping: what it asked for, now that the stop has finished.
-		const FRammsRtpsParticipantOptions Options = PendingStart.GetValue();
-		PendingStart.Reset();
-		StartNow(Options);
+		StartNow(PendingOptions);
 	}
 }
 
-bool URammsRtpsSubsystem::StartNow(const FRammsRtpsParticipantOptions& Options)
+bool URammsRtpsSubsystem::CanStart(const FRammsRtpsParticipantOptions& Options, FString& Why)
 {
 #if RAMMS_RTPS_WITH_NATIVE
 	const int32 MaxDomain = ramms_rtps::Participant::max_domain_id();
 	if (Options.DomainId < 0 || Options.DomainId > MaxDomain)
 	{
-		StatusText = FString::Printf(TEXT("RTPS: not started: domain %d is outside 0..%d"), Options.DomainId, MaxDomain);
-		UE_LOG(LogRammsRtps, Error, TEXT("%s"), *StatusText);
+		Why = FString::Printf(TEXT("domain %d is outside 0..%d"), Options.DomainId, MaxDomain);
+		if (Options.DomainId == INDEX_NONE)
+		{
+			Why += TEXT(" (a -RammsRtpsDomain= that is not a whole number gives -1: see the log)");
+		}
 		return false;
 	}
 	if (Options.DomainId == 0 && Options.DomainZeroPolicy == ERammsRtpsDomainZeroPolicy::Refuse)
 	{
-		StatusText = TEXT("RTPS: not started: domain 0 is the real robots' domain, and DomainZeroPolicy is Refuse");
+		Why = TEXT("domain 0 is the real robots' domain, and DomainZeroPolicy is Refuse");
+		return false;
+	}
+	return true;
+#else
+	Why = TEXT("the plugin was built without its native library (run ThirdParty/build.ps1 or build.sh)");
+	return false;
+#endif
+}
+
+bool URammsRtpsSubsystem::StartNow(const FRammsRtpsParticipantOptions& Options)
+{
+#if RAMMS_RTPS_WITH_NATIVE
+	FString Why;
+	if (!CanStart(Options, Why))
+	{
+		// A Start from On Stopping, checked only now.
+		StatusText = FString::Printf(TEXT("RTPS: not started: %s"), *Why);
 		UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *StatusText);
 		return false;
 	}
-
 	ramms_rtps::ParticipantConfig NativeConfig;
 	NativeConfig.domain_id = Options.DomainId; // in range (checked above)
 	NativeConfig.interface_address = TCHAR_TO_UTF8(*Options.InterfaceAddress);

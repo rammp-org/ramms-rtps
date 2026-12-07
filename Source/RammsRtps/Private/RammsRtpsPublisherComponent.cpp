@@ -58,7 +58,7 @@ void URammsRtpsPublisherComponent::StartEndpoint()
 	}
 	ResolvedTopic = RammsRtps::ResolveTopic(Topic, MessageType);
 	ResolvedTypeName = RammsRtps::ResolveTypeName(TypeName, MessageType, ResolvedTopic);
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	if (!Endpoints)
 	{
 		// RTPS not running: made when it starts.

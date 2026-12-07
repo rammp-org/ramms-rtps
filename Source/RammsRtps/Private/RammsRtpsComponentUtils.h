@@ -24,6 +24,14 @@ namespace RammsRtps
 		return Subsystem ? Subsystem->GetEndpoints() : nullptr;
 	}
 
+	/** The endpoints to make a new endpoint on: none while the participant stops (On Stopping), as it would go with
+	 *  them and never be made again. The component makes it at the next start instead. */
+	inline FRammsRtpsEndpoints* EndpointsToStartOn(const UObject* Object)
+	{
+		const URammsRtpsSubsystem* Subsystem = SubsystemOf(Object);
+		return Subsystem && !Subsystem->IsStopping() ? Subsystem->GetEndpoints() : nullptr;
+	}
+
 	/** Stop following the participant (at End Play). */
 	inline void Unfollow(UObject* Component)
 	{

@@ -46,13 +46,15 @@ public:
 	 * Join the RTPS network with Options. True when the participant runs; when it does not, Status Text says why (a
 	 * domain out of range, domain 0 refused by Options.DomainZeroPolicy, an interface that cannot be used, or a plugin
 	 * built without its native library). Already running with the same options: nothing changes. With others: it stops
-	 * (On Stopping) and starts again with them (On Started).
+	 * (On Stopping) and starts again with them (On Started); options refused for their domain leave it running as it
+	 * was. Called from On Stopping, it is held until the stop has finished (and a Stop called after it wins).
 	 */
 	UFUNCTION(BlueprintCallable, Category = "Ramms|RTPS")
 	bool Start(const FRammsRtpsParticipantOptions& Options);
 
 	/** Leave the RTPS network: On Stopping fires (the components drop their endpoints), then the participant stops.
-	 *  Play ending does this too. Nothing when not running. */
+	 *  Play ending does this too. Nothing when not running. Called from On Stopping, it keeps it stopped, whatever was
+	 *  asked before. */
 	UFUNCTION(BlueprintCallable, Category = "Ramms|RTPS")
 	void Stop();
 
@@ -72,6 +74,11 @@ public:
 	/** The DDS domain id in use, or -1 when not running. */
 	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
 	int32 GetDomainId() const { return IsRunning() ? ActiveOptions.DomainId : -1; }
+
+	/** Between On Stopping and the participant going (inside Stop): endpoints made now would go with it, so the
+	 *  components wait for the next start instead. */
+	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
+	bool IsStopping() const { return bStopping; }
 
 	/** The options it runs with (meaningful while running). */
 	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
@@ -112,9 +119,12 @@ public:
 	static bool ParseDomainId(const FString& Text, int32& Out);
 
 private:
-	bool StartNow(const FRammsRtpsParticipantOptions& Options);
-	void StopNow();
-	void OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaSeconds);
+	/** Whether Options can start a participant (the domain's range, the domain-0 policy, the native library), else
+	 *  Why not. Checked before a running participant is stopped for them. */
+	static bool CanStart(const FRammsRtpsParticipantOptions& Options, FString& Why);
+	bool		StartNow(const FRammsRtpsParticipantOptions& Options);
+	void		StopNow();
+	void		OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaSeconds);
 
 	/** Shared, not unique: its deleter is captured where it is made (the .cpp, where the type is
 	 *  complete), so the generated code that sees only this header never needs the type. Shared also so a drain under
@@ -124,8 +134,16 @@ private:
 	FDelegateHandle						WorldTickStartHandle;
 	FRammsRtpsParticipantOptions		ActiveOptions;
 	FString								StatusText = TEXT("RTPS: not started (nothing has called Start)");
-	/** In Stop: a Stop from On Stopping is the same stop, and a Start waits for it to finish (PendingStart). */
-	bool									bStopping = false;
-	TOptional<FRammsRtpsParticipantOptions> PendingStart;
-	bool									bDeinitializing = false;
+	/** In Stop. A Start or Stop called from On Stopping is held (Pending) and done once the stop has finished, the latest
+	 *  one winning; a Stop leaves it stopped. */
+	enum class EPendingRequest : uint8
+	{
+		None,
+		Start,
+		Stop,
+	};
+	bool						 bStopping = false;
+	EPendingRequest				 Pending = EPendingRequest::None;
+	FRammsRtpsParticipantOptions PendingOptions;
+	bool						 bDeinitializing = false;
 };

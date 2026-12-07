@@ -46,7 +46,7 @@ void URammsRtpsSubscriberComponent::StartEndpoint()
 		return;
 	}
 	ResolvedTopic = RammsRtps::ResolveTopic(Topic, MessageType);
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	if (!Endpoints)
 	{
 		return; // RTPS not running: made when it starts
@@ -97,6 +97,8 @@ void URammsRtpsSubscriberComponent::StopEndpoint()
 	{
 		if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
 		{
+			// Kept: the next subscription (after RTPS starts again) counts from 0.
+			DroppedEarlier += Endpoints->Dropped(SubscriptionId);
 			Endpoints->Unsubscribe(SubscriptionId);
 		}
 		SubscriptionId = 0;
@@ -115,7 +117,7 @@ void URammsRtpsSubscriberComponent::OnSample(TConstArrayView<uint8> Bytes)
 	}
 	// Dropped: the ones that did not decode, and the endpoints' (past the per-frame limit, or superseded), either way.
 	const FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
-	DroppedCount = DecodeFailures + (Endpoints ? Endpoints->Dropped(SubscriptionId) : 0);
+	DroppedCount = DecodeFailures + DroppedEarlier + (Endpoints ? Endpoints->Dropped(SubscriptionId) : 0);
 	if (!bDecoded)
 	{
 		Fail(FString::Printf(TEXT("a sample on %s did not decode as %s: %s"), *ResolvedTopic, *MessageType->GetName(), *Error));

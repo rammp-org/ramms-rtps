@@ -464,6 +464,7 @@ public:
 	bool						 bEndpointsOnStopping = false;
 	bool						 bStopOnStarted = false;
 	bool						 bStartOnStopping = false;
+	bool						 bStopOnStopping = false;
 	bool						 bStartReturned = true;
 	FRammsRtpsParticipantOptions StartOptions;
 
@@ -488,6 +489,11 @@ public:
 		{
 			bStartOnStopping = false;
 			bStartReturned = Rtps->Start(StartOptions);
+		}
+		if (bStopOnStopping && Rtps)
+		{
+			bStopOnStopping = false;
+			Rtps->Stop();
 		}
 	}
 };

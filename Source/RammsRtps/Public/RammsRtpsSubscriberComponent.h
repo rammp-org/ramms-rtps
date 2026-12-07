@@ -109,4 +109,5 @@ private:
 	FString			 ResolvedTopic;
 	int32			 SubscriptionId = 0;
 	int32			 DecodeFailures = 0;
+	int32			 DroppedEarlier = 0; // by the endpoints, for subscriptions before this one (RTPS stopped since)
 };

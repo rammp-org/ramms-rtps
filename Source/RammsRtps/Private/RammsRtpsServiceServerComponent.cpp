@@ -48,7 +48,7 @@ void URammsRtpsServiceServerComponent::StartEndpoint()
 	{
 		return;
 	}
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	if (!Endpoints)
 	{
 		return; // RTPS not running: served when it starts

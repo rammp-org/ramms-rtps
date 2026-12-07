@@ -25,10 +25,10 @@ URammsRtpsCallServiceAction* URammsRtpsCallServiceAction::CallRtpsService(UObjec
 
 void URammsRtpsCallServiceAction::Activate()
 {
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(WorldContext.Get());
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(WorldContext.Get());
 	if (!Endpoints)
 	{
-		Finish(false, {}, TEXT("RTPS is not running (Project Settings > Plugins > RAMMS RTPS, or -RammsRtps)"));
+		Finish(false, {}, TEXT("RTPS is not running (nothing has called URammsRtpsSubsystem::Start), or is stopping"));
 		return;
 	}
 	// A registered request type (the generated RAMMP services) brings its service, type name and response type.

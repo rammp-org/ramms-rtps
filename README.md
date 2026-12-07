@@ -24,7 +24,7 @@ publish or listen for:
 
 | | Does |
 | --- | --- |
-| `Start(Options)` | joins; true when it runs, else `GetStatusText()` says why. Running already with the same options: nothing changes; with others: it stops, then starts with them |
+| `Start(Options)` | joins; true when it runs, else `GetStatusText()` says why. Running already with the same options: nothing changes; with others: it stops, then starts with them. Options refused for their domain (out of range, or 0 under `Refuse`) leave a running participant as it was |
 | `Stop()` | leaves. Play ending does too |
 | `GetDefaultOptions()` | the project's options: [Settings](#settings) plus the command line |
 | `IsRunning()`, `GetDomainId()`, `GetStatusText()` | its state |
@@ -33,6 +33,9 @@ publish or listen for:
 The components below follow it: they make their endpoints when it starts (or at Begin Play,
 if it already runs), drop them when it stops, and make them again when it starts again. So they
 can be placed, or added, before anything has joined.
+
+A `Start` or `Stop` called from `OnStopping` is held until that stop has finished, and the latest
+one wins: a `Start` then runs with its options, a `Stop` leaves it stopped.
 
 ### C++
 

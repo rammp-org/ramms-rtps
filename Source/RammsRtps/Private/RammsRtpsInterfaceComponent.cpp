@@ -65,7 +65,7 @@ void URammsRtpsInterfaceComponent::OnRtpsStopping()
 
 void URammsRtpsInterfaceComponent::StartEndpoints()
 {
-	if (bStarted || !RammsRtps::EndpointsOf(this))
+	if (bStarted || !RammsRtps::EndpointsToStartOn(this))
 	{
 		return; // running already, or RTPS not running: made when it starts
 	}
@@ -105,7 +105,7 @@ void URammsRtpsInterfaceComponent::StartEndpoints()
 
 void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 {
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	const FString		 Label = Spec.Topic.IsEmpty() ? (Spec.MessageType ? Spec.MessageType->GetName() : FString(TEXT("?"))) : Spec.Topic;
 	auto				 Off = [this, &Label](const FString& Why) { Status.Add(FString::Printf(TEXT("%s: off: %s"), *Label, *Why)); };
 	if (!Endpoints)
@@ -335,7 +335,7 @@ void URammsRtpsInterfaceComponent::RetryServers()
 
 void URammsRtpsInterfaceComponent::BindServer(int32 RunningIndex)
 {
-	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsToStartOn(this);
 	FRunning&			 R = Running[RunningIndex];
 	if (!Endpoints || R.ServerId != 0)
 	{
