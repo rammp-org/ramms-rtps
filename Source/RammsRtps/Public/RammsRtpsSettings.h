@@ -57,7 +57,8 @@ public:
 	ERammsRtpsDomainZeroPolicy DomainZeroPolicy = ERammsRtpsDomainZeroPolicy::Warn;
 
 	/** Publish the possessed robot's base topics (rt/base/imu, rt/base/odom, rt/tf), as the real robot's MIB
-	 *  does. */
+	 *  does: give it a URammsRtpsBaseTopicsComponent. A component placed on a robot by hand is not governed by this
+	 *  setting. */
 	UPROPERTY(Config, EditAnywhere, BlueprintReadWrite, Category = "Robot")
 	bool bPublishBaseTopics = true;
 };

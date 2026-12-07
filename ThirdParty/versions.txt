@@ -3,9 +3,10 @@
 # changing a ref here, run build.ps1 again.
 
 # espp: the host RTPS stack (RtpsParticipant) and the cdr serializer.
-# 5714b265 = esp-cpp/espp#981 (runtime domain id), until it is merged and tagged.
+# 3ce46c5f = main with esp-cpp/espp#981 (runtime domain id), the first commit to have it;
+# no release tag includes it yet (v1.5.0 does not).
 ESPP_REPOSITORY=https://github.com/esp-cpp/espp.git
-ESPP_REF=5714b2656e0b08b34d04eb3fabc5a9c9f029837c
+ESPP_REF=3ce46c5feb1499be40c36c856ab3e7fb52162315
 
 # rammp-rtps: the RAMMP robots' topic and type catalogue (header-only C++20 structs).
 RAMMP_RTPS_REPOSITORY=https://github.com/rammp-org/rammp-rtps.git
