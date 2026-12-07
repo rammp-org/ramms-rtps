@@ -74,7 +74,7 @@ hardware-in-the-loop benches on an isolated network, with a warning (`Warn`) or 
 
 ## Check it without ROS
 
-`ThirdParty/install/Win64/bin/ramms_rtps_echo.exe --domain 46` subscribes to the three topics and
+`ThirdParty/install/Win64/bin/ramms_rtps_echo.exe` (on domain 46 unless `--domain` says otherwise) subscribes to the three topics and
 prints what arrives each second. It exits 0 when every topic delivered.
 
 With espp's Python package (a release with `Config.domain_id`, esp-cpp/espp#981):
@@ -92,6 +92,7 @@ With ROS 2: `ROS_DOMAIN_ID=46 ros2 topic echo /base/odom`.
 
 - **`ThirdParty/ramms_rtps_native/`:** the native facade, a C++ library built outside UBT.
   - Its one header, `ramms_rtps/participant.hpp`, is plain C++20. espp, the cdr serializer and the platform's socket headers stay inside the library.
+  - It is formatted in espp's style, with its own `.clang-format`, not the Unreal module's.
   - Message types are instantiated one per translation unit: MSVC 19.44 crashes (C1001) with all of them in one.
   - `tools/ramms_rtps_echo.cpp` is the echo tool.
 - **`ThirdParty/versions.txt`:** the pinned espp and rammp-rtps commits.

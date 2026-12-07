@@ -24,7 +24,8 @@ espp::Logger::Verbosity to_verbosity(LogLevel level) {
 
 } // namespace
 
-Participant::Participant(ParticipantConfig config) : impl_(std::make_unique<Impl>()) {
+Participant::Participant(ParticipantConfig config)
+    : impl_(std::make_unique<Impl>()) {
   impl_->config = std::move(config);
 }
 

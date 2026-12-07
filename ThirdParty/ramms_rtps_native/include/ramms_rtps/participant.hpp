@@ -14,7 +14,8 @@
 // the caller's.
 //
 // Message types: the member templates are instantiated inside the library for
-// the rammp-rtps messages listed in participant.cpp. Another type links to
+// the rammp-rtps messages listed in CMakeLists.txt (RAMMS_RTPS_MESSAGES, one
+// generated msg_<Message>.cpp each). Another type links to
 // nothing: add it there.
 
 #pragma once

@@ -148,8 +148,11 @@ public class RammsRtps : ModuleRules
 	private static string FacadeHash(string FacadeDir)
 	{
 		string Root = Path.GetFullPath(FacadeDir).TrimEnd('\\', '/');
+		// Hidden files included, nothing under a folder or named with a leading dot (.vs, .clang-format): as
+		// facade_hash.ps1 does.
 		List<string> Rels = Directory.GetFiles(Root, "*", SearchOption.AllDirectories)
 			.Select(F => F.Substring(Root.Length + 1).Replace('\\', '/'))
+			.Where(Rel => !Rel.Split('/').Any(Segment => Segment.StartsWith(".")))
 			.ToList();
 		Rels.Sort(StringComparer.Ordinal);
 		using (MemoryStream Stream = new MemoryStream())

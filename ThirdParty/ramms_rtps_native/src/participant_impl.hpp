@@ -96,8 +96,8 @@ bool Participant::add_reader(const rammp::Topic<Msg> &topic,
     }
     Impl *impl = impl_.get();
     std::string name = topic.name;
-    auto callback = [impl, name, on_sample = std::move(on_sample)](
-                        std::span<const uint8_t> payload) {
+    auto callback = [impl, name,
+                     on_sample = std::move(on_sample)](std::span<const uint8_t> payload) {
       try {
         auto msg = cdr::deserialize<Msg>(std::as_bytes(payload));
         if (!msg) {
@@ -131,10 +131,11 @@ bool Participant::add_reader(const rammp::Topic<Msg> &topic,
 // Instantiate the three templates for one rammp-rtps message.
 #define RAMMS_RTPS_INSTANTIATE(Msg)                                                                \
   namespace ramms_rtps {                                                                           \
-  template bool Participant::add_writer<rammp::Msg>(const rammp::Topic<rammp::Msg> &,            \
-                                                     Reliability);                                 \
-  template bool Participant::publish<rammp::Msg>(const rammp::Topic<rammp::Msg> &,               \
-                                                  const rammp::Msg &);                             \
-  template bool Participant::add_reader<rammp::Msg>(                                              \
-      const rammp::Topic<rammp::Msg> &, std::function<void(const rammp::Msg &)>, Reliability);  \
+  template bool Participant::add_writer<rammp::Msg>(const rammp::Topic<rammp::Msg> &,              \
+                                                    Reliability);                                  \
+  template bool Participant::publish<rammp::Msg>(const rammp::Topic<rammp::Msg> &,                 \
+                                                 const rammp::Msg &);                              \
+  template bool Participant::add_reader<rammp::Msg>(const rammp::Topic<rammp::Msg> &,              \
+                                                    std::function<void(const rammp::Msg &)>,       \
+                                                    Reliability);                                  \
   }
