@@ -7,6 +7,7 @@
 #include "GameFramework/PlayerController.h"
 #include "RammsRtpsComponentUtils.h"
 #include "RammsRtpsNative.h"
+#include "RammsRtpsWorldSubsystem.h"
 
 URammsRtpsInterfaceComponent::URammsRtpsInterfaceComponent()
 {
@@ -29,6 +30,12 @@ bool URammsRtpsInterfaceComponent::IsPlayingRobot() const
 
 FTransform URammsRtpsInterfaceComponent::GetOdomOrigin(const USceneComponent* Body)
 {
+	// The world's, kept across this robot's possessions (a new interface each time); this interface's own without one.
+	UWorld* World = GetWorld();
+	if (URammsRtpsWorldSubsystem* Worlds = World ? World->GetSubsystem<URammsRtpsWorldSubsystem>() : nullptr)
+	{
+		return Worlds->GetOdomOrigin(Body);
+	}
 	if (const FTransform* Origin = OdomOrigins.Find(Body))
 	{
 		return *Origin;
@@ -164,13 +171,22 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 	const bool	 bBound = Binding->Bind(GetOwner(), Why);
 	if (Generation != PlayGeneration)
 	{
-		return; // Bind ended this component's play: nothing more is made
+		if (bBound)
+		{
+			Binding->Unbind(); // Bind ended this component's play: undo it, and nothing more is made
+		}
+		return;
 	}
 	if (!bBound)
 	{
 		Off(Why.IsEmpty() ? FString(TEXT("the binding did not bind")) : Why);
 		return;
 	}
+	// The endpoint did not start after all: the binding undoes its Bind and is let go.
+	auto Abandon = [&Off, Binding](const FString& Reason) {
+		Off(Reason);
+		Binding->Unbind();
+	};
 
 	const FRammsRtpsQos							 Qos = RammsRtps::Qos(Spec.Reliability, Spec.Band);
 	const int32									 Index = Running.Num();
@@ -180,11 +196,11 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 		case ERammsRtpsEndpointKind::Publish:
 			if (!Endpoints->AddWriter(R.Topic, R.TypeName, Qos, Error))
 			{
-				Off(Error);
+				Abandon(Error);
 				return;
 			}
 			R.StatusIndex = Status.Add(FString::Printf(TEXT("%s: publishing %s at %s (%s)"), *R.Topic, *Spec.MessageType->GetName(),
-				Spec.RateHz > 0.0f ? *FString::Printf(TEXT("%.0f Hz"), Spec.RateHz) : TEXT("every frame"), *Binding->GetClass()->GetName()));
+				Spec.RateHz > 0.0f ? *FString::Printf(TEXT("%g Hz"), Spec.RateHz) : TEXT("every frame"), *Binding->GetClass()->GetName()));
 			break;
 		case ERammsRtpsEndpointKind::Subscribe:
 		{
@@ -197,7 +213,7 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 			R.SubscriptionId = Endpoints->Subscribe(R.Topic, R.TypeName, Qos, Spec.Delivery, 16, MoveTemp(OnBytes), Error);
 			if (R.SubscriptionId == 0)
 			{
-				Off(Error);
+				Abandon(Error);
 				return;
 			}
 			R.StatusIndex = Status.Add(FString::Printf(TEXT("%s: subscribed (%s, %s)"), *R.Topic, *Spec.MessageType->GetName(), *Binding->GetClass()->GetName()));
@@ -245,6 +261,19 @@ void URammsRtpsInterfaceComponent::UpdatePlaying()
 				}
 				R.ServerId = 0;
 				Status[R.StatusIndex] = FString::Printf(TEXT("%s: not serving: this robot does not play the robot now"), *R.Topic);
+			}
+		}
+		// Then each binding stops driving the robot (a latched command must not keep it moving).
+		const uint32 Generation = PlayGeneration;
+		for (int32 Index = 0; Index < Bindings.Num(); ++Index)
+		{
+			if (URammsRtpsBinding* Binding = Bindings[Index].Get())
+			{
+				Binding->Paused();
+				if (Generation != PlayGeneration)
+				{
+					return; // the event ended this component's play
+				}
 			}
 		}
 		return;
@@ -334,9 +363,23 @@ void URammsRtpsInterfaceComponent::EndPlay(const EEndPlayReason::Type EndPlayRea
 			}
 		}
 	}
+	// The endpoints are gone first (nothing more arrives); then the bindings stop driving the robot and undo their Bind.
+	const TArray<TObjectPtr<URammsRtpsBinding>> Ending = Bindings;
+	const bool									bWasPlaying = bPlaying;
 	Running.Reset();
 	Bindings.Reset();
 	bPlaying = false;
+	for (URammsRtpsBinding* Binding : Ending)
+	{
+		if (Binding)
+		{
+			if (bWasPlaying)
+			{
+				Binding->Paused();
+			}
+			Binding->Unbind();
+		}
+	}
 	Super::EndPlay(EndPlayReason);
 }
 

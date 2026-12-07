@@ -52,8 +52,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "RTPS")
 	bool IsPlayingRobot() const;
 
-	/** The odom frame's origin for Body: where it was the first time a binding asked (its heading only, gravity-aligned),
-	 *  shared so odometry and TF agree. */
+	/** The odom frame's origin for Body: where it was the first time one was asked for in this world (its heading only,
+	 *  gravity-aligned), shared so odometry and TF agree and kept across the robot's possessions (the world subsystem). */
 	FTransform GetOdomOrigin(const USceneComponent* Body);
 
 	/** "{ns}" replaced by Namespace, doubled slashes collapsed. */

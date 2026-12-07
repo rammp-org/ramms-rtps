@@ -67,7 +67,7 @@ void URammsRtpsWorldSubsystem::Tick(float DeltaTime)
 	}
 	// A unique name: the one added the last time this robot was possessed may still be waiting for the garbage
 	// collector under the plain name, and NewObject would rebuild that object in place.
-	const FName				  Name = MakeUniqueObjectName(Pawn, URammsRtpsInterfaceComponent::StaticClass(), TEXT("RammsRtpsInterface"));
+	const FName					  Name = MakeUniqueObjectName(Pawn, URammsRtpsInterfaceComponent::StaticClass(), TEXT("RammsRtpsInterface"));
 	URammsRtpsInterfaceComponent* Component = NewObject<URammsRtpsInterfaceComponent>(Pawn, Name, RF_Transient);
 	Component->Profile = Profile;
 	Component->RegisterComponent();
@@ -75,9 +75,22 @@ void URammsRtpsWorldSubsystem::Tick(float DeltaTime)
 	UE_LOG(LogRammsRtps, Log, TEXT("Gave %s its RTPS interface"), *Pawn->GetName());
 }
 
+FTransform URammsRtpsWorldSubsystem::GetOdomOrigin(const USceneComponent* Body)
+{
+	if (const FTransform* Origin = OdomOrigins.Find(Body))
+	{
+		return *Origin;
+	}
+	const FTransform Pose = Body ? Body->GetComponentTransform() : FTransform::Identity;
+	const FTransform Origin(FRotator(0.0, Pose.Rotator().Yaw, 0.0).Quaternion(), Pose.GetLocation());
+	OdomOrigins.Add(Body, Origin);
+	return Origin;
+}
+
 void URammsRtpsWorldSubsystem::Deinitialize()
 {
 	Added.Reset();
 	Robot.Reset();
+	OdomOrigins.Reset();
 	Super::Deinitialize();
 }

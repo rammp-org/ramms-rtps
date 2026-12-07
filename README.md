@@ -42,9 +42,13 @@ A robot's RTPS endpoints can be data: an **RTPS Interface Profile** (a data asse
   - **Fill:** a publisher's message, each time it is due (false: no sample this time);
   - **Consume:** each received sample;
   - **Answer:** a request, into the response;
-  - **Resumed:** the robot plays the robot again after a pause (and once at the start): drop state from before it.
+  - **Resumed:** the robot starts playing the robot (when play begins if it already does, and each time it is possessed again): drop state from before it;
+  - **Paused:** it stops (another robot is possessed, or play ends): stop driving it, as the real robot does when its commands stop (zero a target Consume set);
+  - **Unbind:** the binding is let go (its endpoint did not start, or play ends): undo what Bind set up.
 
   Fill and Answer must leave a struct of the endpoint's type; anything else is not sent (with a warning).
+
+  A profile's publisher and an RTPS Publisher component on the same topic (same type and QoS) share its writer, as ROS publishers on one topic do: their samples interleave (useful on `/tf`, confusing on odometry).
 
   The built-in bindings are **Base Odometry**, **Base TF (odom -> base_link)** and **IMU**.
 

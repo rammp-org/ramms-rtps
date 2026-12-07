@@ -51,10 +51,20 @@ public:
 	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
 	bool Answer(const FInstancedStruct& Request, UPARAM(ref) FInstancedStruct& Response);
 
-	/** The robot plays the robot again after a pause (see the interface's Only While Possessed), and once when play
-	 *  begins: drop state from before it (a pose to difference against). */
+	/** The robot starts playing the robot (see the interface's Only While Possessed): when play begins if it already
+	 *  does, and each time it is possessed again. Drop state from before it (a pose to difference against). */
 	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
 	void Resumed();
+
+	/** The robot stops playing the robot (another is possessed, or play ends): stop driving it, as the real robot does
+	 *  when its commands stop (zero a target Consume set). Resumed follows if it plays the robot again. */
+	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
+	void Paused();
+
+	/** The binding is let go: its endpoint did not start after Bind, or play ends. Undo what Bind set up (a delegate it
+	 *  bound on the robot). No event follows. */
+	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
+	void Unbind();
 
 	/** The endpoint's message type (the request type, for a service). Set before Bind. */
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "RTPS")

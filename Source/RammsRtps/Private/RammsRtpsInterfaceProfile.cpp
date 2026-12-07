@@ -26,6 +26,10 @@ bool URammsRtpsBinding::Answer_Implementation(const FInstancedStruct& Request, F
 
 void URammsRtpsBinding::Resumed_Implementation() {}
 
+void URammsRtpsBinding::Paused_Implementation() {}
+
+void URammsRtpsBinding::Unbind_Implementation() {}
+
 URammsRtpsInterfaceComponent* URammsRtpsBinding::GetInterface() const
 {
 	return Cast<URammsRtpsInterfaceComponent>(GetOuter());

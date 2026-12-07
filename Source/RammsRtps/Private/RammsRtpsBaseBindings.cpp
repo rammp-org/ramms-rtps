@@ -42,6 +42,11 @@ bool URammsRtpsBaseBodyBinding::Bind_Implementation(AActor* Robot, FString& Why)
 		Why = TEXT("the robot has no base body");
 		return false;
 	}
+	if (!Found && !BaseBodyName.IsNone())
+	{
+		UE_LOG(LogRammsRtps, Log, TEXT("%s: %s has no component named %s: base_link is the actor's root (%s)"), *GetClass()->GetName(), *Robot->GetName(),
+			*BaseBodyName.ToString(), *Body->GetName());
+	}
 	return true;
 }
 

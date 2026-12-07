@@ -223,7 +223,7 @@ bool FRammsRtpsEndpoints::AddWriter(const FString& Topic, const FString& TypeNam
 	{
 		if (Existing->bTyped)
 		{
-			Error = FString::Printf(TEXT("%s is published by the robot's base topics"), *Topic);
+			Error = FString::Printf(TEXT("%s is claimed by the typed C++ path (URammsRtpsSubsystem::ClaimWriter)"), *Topic);
 			return false;
 		}
 		if (Existing->TypeName != TypeName)

@@ -28,7 +28,13 @@ public:
 	virtual void	Tick(float DeltaTime) override;
 	virtual void	Deinitialize() override;
 
+	/** The odom frame's origin for a robot's base body: where it was the first time an interface asked in this world
+	 *  (its heading only, gravity-aligned). Kept here, not on the interface, so a robot possessed again (a new
+	 *  interface) carries on from the same odom frame, as the real robot's odometry does. */
+	FTransform GetOdomOrigin(const USceneComponent* Body);
+
 private:
-	TWeakObjectPtr<APawn>						 Robot;
-	TWeakObjectPtr<URammsRtpsInterfaceComponent> Added;
+	TWeakObjectPtr<APawn>									Robot;
+	TWeakObjectPtr<URammsRtpsInterfaceComponent>			Added;
+	TMap<TWeakObjectPtr<const USceneComponent>, FTransform> OdomOrigins;
 };
