@@ -13,8 +13,9 @@ class URammsRtpsBaseTopicsComponent;
  * Gives the possessed robot its base topics: while RTPS runs (URammsRtpsSubsystem) and
  * URammsRtpsSettings::bPublishBaseTopics, the first local player's pawn, when it is a robot (it has
  * a URammsRobotBaseComponent), gets a URammsRtpsBaseTopicsComponent unless it already has one. A
- * pawn given up (the robot picker) loses the one added here, so one robot publishes the base
- * topics at a time, as one MIB does.
+ * pawn given up (the robot picker) loses the one added here, and one placed by hand pauses
+ * (URammsRtpsBaseTopicsComponent::bOnlyWhilePossessed), so one robot publishes the base topics at a
+ * time, as one MIB does.
  */
 UCLASS()
 class RAMMSRTPS_API URammsRtpsWorldSubsystem : public UTickableWorldSubsystem

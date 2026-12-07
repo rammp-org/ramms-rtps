@@ -199,3 +199,8 @@ bool URammsRtpsSubsystem::ClaimWriter(const FString& Topic)
 	Writers.Add(Topic, &bAlreadyClaimed);
 	return !bAlreadyClaimed;
 }
+
+void URammsRtpsSubsystem::ReleaseWriter(const FString& Topic)
+{
+	Writers.Remove(Topic);
+}

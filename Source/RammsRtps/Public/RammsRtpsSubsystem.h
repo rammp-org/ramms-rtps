@@ -53,6 +53,9 @@ public:
 	 *  false after, so a component attached again does not add it twice. */
 	bool ClaimWriter(const FString& Topic);
 
+	/** Give back a claim whose writer the participant refused, so a later attempt adds it again. */
+	void ReleaseWriter(const FString& Topic);
+
 private:
 	/** The settings, with the command line's overrides applied. */
 	struct FResolved

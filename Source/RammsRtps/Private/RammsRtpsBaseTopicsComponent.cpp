@@ -5,6 +5,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/PlayerController.h"
 #include "Misc/DateTime.h"
 #include "RammsIMUSensorComponent.h"
 #include "RammsImuMath.h"
@@ -92,19 +93,27 @@ bool URammsRtpsBaseTopicsComponent::Setup()
 		}
 	}
 
-	// One writer per topic per participant: a component added again (a robot re-possessed) reuses them.
-	bool bOk = true;
-	if (Rtps->ClaimWriter(UTF8_TO_TCHAR(rammp::kBaseOdom.name)))
+	// One writer per topic per participant: a component added again (a robot re-possessed) reuses them. A writer
+	// the participant refuses gives its claim back, so the next attempt adds it again rather than publishing into
+	// nothing.
+	auto Writer = [Rtps, Participant](const auto& Topic) {
+		const FString Name = UTF8_TO_TCHAR(Topic.name);
+		if (!Rtps->ClaimWriter(Name))
+		{
+			return true;
+		}
+		if (Participant->add_writer(Topic, ramms_rtps::Reliability::Reliable))
+		{
+			return true;
+		}
+		Rtps->ReleaseWriter(Name);
+		return false;
+	};
+	bool bOk = Writer(rammp::kBaseOdom);
+	bOk &= Writer(rammp::kTf);
+	if (Imu.IsValid())
 	{
-		bOk &= Participant->add_writer(rammp::kBaseOdom, ramms_rtps::Reliability::Reliable);
-	}
-	if (Rtps->ClaimWriter(UTF8_TO_TCHAR(rammp::kTf.name)))
-	{
-		bOk &= Participant->add_writer(rammp::kTf, ramms_rtps::Reliability::Reliable);
-	}
-	if (Imu.IsValid() && Rtps->ClaimWriter(UTF8_TO_TCHAR(rammp::kBaseImu.name)))
-	{
-		bOk &= Participant->add_writer(rammp::kBaseImu, ramms_rtps::Reliability::Reliable);
+		bOk &= Writer(rammp::kBaseImu);
 	}
 
 	UE_LOG(LogRammsRtps, Log, TEXT("%s: publishing rt/base/odom and rt/tf from %s%s at %.0f Hz"), *GetNameSafe(Owner),
@@ -115,6 +124,13 @@ bool URammsRtpsBaseTopicsComponent::Setup()
 #else
 	return false;
 #endif
+}
+
+bool URammsRtpsBaseTopicsComponent::IsOwnerPossessed() const
+{
+	const UWorld*			 World = GetWorld();
+	const APlayerController* Controller = World ? World->GetFirstPlayerController() : nullptr;
+	return Controller && Controller->GetPawn() == GetOwner();
 }
 
 USceneComponent* URammsRtpsBaseTopicsComponent::FindBaseBody() const
@@ -159,6 +175,13 @@ void URammsRtpsBaseTopicsComponent::TickComponent(float DeltaTime, ELevelTick Ti
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	if (!bReady || !Subsystem.IsValid() || !Subsystem->IsRunning())
 	{
+		return;
+	}
+	// One robot publishes the base topics at a time, as one MIB does: a component on a robot given up pauses
+	// (one placed by hand stays, and resumes when its robot is possessed again).
+	if (bOnlyWhilePossessed && !IsOwnerPossessed())
+	{
+		bHavePrevious = false; // no twist differenced across the pause
 		return;
 	}
 	const double Now = GetWorld()->GetTimeSeconds();
