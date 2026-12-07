@@ -41,14 +41,17 @@ A robot's RTPS endpoints can be data: an **RTPS Interface Profile** (a data asse
   - **Bind:** find what it needs on the robot (false, with a reason, turns the endpoint off);
   - **Fill:** a publisher's message, each time it is due (false: no sample this time);
   - **Consume:** each received sample;
-  - **Answer:** a request, into the response.
+  - **Answer:** a request, into the response;
+  - **Resumed:** the robot plays the robot again after a pause (and once at the start): drop state from before it.
+
+  Fill and Answer must leave a struct of the endpoint's type; anything else is not sent (with a warning).
 
   The built-in bindings are **Base Odometry**, **Base TF (odom -> base_link)** and **IMU**.
 
 The **RTPS Interface** component runs a profile on a robot. It copies each binding for that robot, makes the endpoints when play begins, and removes them when it ends.
 - The possessed robot gets one from `URammsRtpsWorldSubsystem`, running Project Settings' **Robot Profile**: by default, the built-in RAMMP base (odometry, TF and IMU at 50 Hz).
 - Place one on a robot Blueprint by hand to give that robot its own profile.
-- **Only While Possessed** (on by default): a robot that isn't the first local player's pawn neither publishes nor acts on what it receives, so one robot plays the robot at a time.
+- **Only While Possessed** (on by default): a robot that isn't the first local player's pawn neither publishes nor acts on what it receives, so one robot plays the robot at a time. Its services are served only while it plays the robot, so the robot that does can serve them.
 - Its Details panel shows one status line per endpoint (what it does, or why it is off), and counts of samples published, received and answered.
 
 **`URammsRtpsRosLibrary`** has the Unreal/ROS conversions a binding needs (REP-103: x forward, y left, z up, metres):
