@@ -18,3 +18,29 @@
 #endif
 
 DECLARE_LOG_CATEGORY_EXTERN(LogRammsRtps, Log, All);
+
+namespace RammsRtps
+{
+	/**
+	 * A periodic publisher's next deadline, once it publishes at Now (Deadline <= Now): the first slot of its grid
+	 * (Deadline + k * Period) after Now. A slow frame or a pause skips the slots it missed rather than bursting to
+	 * catch up, and the rate stays the grid's. Period <= 0: every frame (Now).
+	 */
+	inline double NextSlot(double Deadline, double Period, double Now)
+	{
+		if (Period <= 0.0)
+		{
+			return Now;
+		}
+		double Next = Deadline + Period;
+		if (Next <= Now)
+		{
+			Next = Deadline + (FMath::FloorToDouble((Now - Deadline) / Period) + 1.0) * Period;
+			if (Next <= Now) // rounding
+			{
+				Next += Period;
+			}
+		}
+		return Next;
+	}
+} // namespace RammsRtps

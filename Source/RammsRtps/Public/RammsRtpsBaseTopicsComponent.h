@@ -23,7 +23,9 @@ class URammsRtpsSubsystem;
  *   in base_link, differenced between publishes on the robot's own clock.
  * - Stamps are the wall clock (UTC), as the real MIB's are (SNTP).
  *
- * URammsRtpsWorldSubsystem adds one to the possessed robot; it can also be placed by hand.
+ * URammsRtpsWorldSubsystem adds one to the possessed robot while Project Settings' Publish Base Topics is on. One
+ * can also be placed by hand: that one publishes whatever that setting says (placing it is the choice), while RTPS
+ * runs.
  */
 UCLASS(ClassGroup = (Ramms), meta = (BlueprintSpawnableComponent))
 class RAMMSRTPS_API URammsRtpsBaseTopicsComponent : public UActorComponent

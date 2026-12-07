@@ -181,7 +181,10 @@ void URammsRtpsBaseTopicsComponent::TickComponent(float DeltaTime, ELevelTick Ti
 	// (one placed by hand stays, and resumes when its robot is possessed again).
 	if (bOnlyWhilePossessed && !IsOwnerPossessed())
 	{
-		bHavePrevious = false; // no twist differenced across the pause
+		// No twist differenced across the pause, and none from before it: the first odometry after it says zero.
+		bHavePrevious = false;
+		LinearVelocityBody = FVector::ZeroVector;
+		AngularVelocityBody = FVector::ZeroVector;
 		return;
 	}
 	const double Now = GetWorld()->GetTimeSeconds();
@@ -189,9 +192,7 @@ void URammsRtpsBaseTopicsComponent::TickComponent(float DeltaTime, ELevelTick Ti
 	{
 		return;
 	}
-	const double Period = 1.0 / FMath::Max(1.0f, PublishRateHz);
-	// The next slot after now: a slow frame skips slots rather than bursting to catch up.
-	NextPublishTime = FMath::Max(NextPublishTime + Period, Now);
+	NextPublishTime = RammsRtps::NextSlot(NextPublishTime, 1.0 / FMath::Max(1.0f, PublishRateHz), Now);
 	PublishOdometry();
 	PublishImu();
 }
