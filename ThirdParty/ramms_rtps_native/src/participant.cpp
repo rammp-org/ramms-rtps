@@ -39,9 +39,9 @@ bool Participant::start() {
       impl_->log(LogLevel::Warn, "start(): already started");
       return false;
     }
-    if (impl_->config.domain_id > max_domain_id()) {
+    if (impl_->config.domain_id < 0 || impl_->config.domain_id > max_domain_id()) {
       impl_->log(LogLevel::Error, "start(): domain id " + std::to_string(impl_->config.domain_id) +
-                                      " is over " + std::to_string(max_domain_id()));
+                                      " is outside 0.." + std::to_string(max_domain_id()));
       return false;
     }
     auto rtps = std::make_unique<espp::RtpsParticipant>(espp::RtpsParticipant::Config{
@@ -87,7 +87,7 @@ bool Participant::is_started() const {
   return impl_->rtps != nullptr;
 }
 
-uint8_t Participant::domain_id() const { return impl_->config.domain_id; }
+int Participant::domain_id() const { return impl_->config.domain_id; }
 
 std::size_t Participant::matched_readers(const char *topic) const {
   try {
