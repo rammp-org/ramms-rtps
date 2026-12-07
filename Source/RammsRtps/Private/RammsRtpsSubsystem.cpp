@@ -12,8 +12,12 @@
 
 namespace
 {
-	// On-screen message key for the domain-0 warning (kept while play runs).
-	constexpr uint64 DomainZeroMessageKey = 0x52544D5053300000ull; // "RTMPS0"
+	// On-screen message key for the domain-0 warning (kept while play runs), one per subsystem: stopping one PIE
+	// instance must not clear another's warning.
+	uint64 DomainZeroMessageKey(const UObject* Subsystem)
+	{
+		return 0x52544D5053300000ull + Subsystem->GetUniqueID(); // "RTMPS0" + the instance
+	}
 
 	bool ParseDomainZeroPolicy(const FString& Text, ERammsRtpsDomainZeroPolicy& Out)
 	{
@@ -60,13 +64,14 @@ URammsRtpsSubsystem::FResolved URammsRtpsSubsystem::Resolve()
 		Config.bEnabled = false;
 	}
 	FString DomainText;
-	if (FParse::Value(CommandLine, TEXT("RammsRtpsDomain="), DomainText) && !ParseDomainId(DomainText, Config.DomainId))
+	// The whole value, to the next space: FParse stops at a comma by default, which made "0,46" read as 0.
+	if (FParse::Value(CommandLine, TEXT("RammsRtpsDomain="), DomainText, /*bShouldStopOnSeparator=*/false) && !ParseDomainId(DomainText, Config.DomainId))
 	{
 		Config.DomainError = FString::Printf(TEXT("-RammsRtpsDomain=%s is not a domain id"), *DomainText);
 	}
-	FParse::Value(CommandLine, TEXT("RammsRtpsInterface="), Config.InterfaceAddress);
+	FParse::Value(CommandLine, TEXT("RammsRtpsInterface="), Config.InterfaceAddress, /*bShouldStopOnSeparator=*/false);
 	FString Policy;
-	if (FParse::Value(CommandLine, TEXT("RammsRtpsDomainZero="), Policy)
+	if (FParse::Value(CommandLine, TEXT("RammsRtpsDomainZero="), Policy, /*bShouldStopOnSeparator=*/false)
 		&& !ParseDomainZeroPolicy(Policy, Config.DomainZeroPolicy))
 	{
 		UE_LOG(LogRammsRtps, Warning, TEXT("-RammsRtpsDomainZero=%s is not Allow, Warn or Refuse: kept %s"), *Policy,
@@ -144,7 +149,7 @@ void URammsRtpsSubsystem::Start(const FResolved& Config)
 				UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *Message);
 				if (GEngine)
 				{
-					GEngine->AddOnScreenDebugMessage(DomainZeroMessageKey, 3600.f, FColor::Yellow, Message);
+					GEngine->AddOnScreenDebugMessage(DomainZeroMessageKey(this), 3600.f, FColor::Yellow, Message);
 				}
 				break;
 			}
@@ -215,7 +220,7 @@ void URammsRtpsSubsystem::Stop()
 #endif
 	if (GEngine)
 	{
-		GEngine->RemoveOnScreenDebugMessage(DomainZeroMessageKey);
+		GEngine->RemoveOnScreenDebugMessage(DomainZeroMessageKey(this));
 	}
 	ActiveDomainId = -1;
 	StatusText = TEXT("RTPS: stopped");

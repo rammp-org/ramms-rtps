@@ -34,6 +34,7 @@ bool FRammsRtpsSettingsDomainArgument::RunTest(const FString& Parameters)
 		{ TEXT("-"), false, 0 },		  //
 		{ TEXT("4.5"), false, 0 },		  //
 		{ TEXT("0x2E"), false, 0 },		  // Atoi: 0
+		{ TEXT("0,46"), false, 0 },		  // FParse used to stop at the comma: 0
 		{ TEXT("9999999999"), false, 0 }, // past int32
 	};
 	for (const FCase& Case : Cases)
