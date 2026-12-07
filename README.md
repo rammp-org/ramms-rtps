@@ -121,23 +121,28 @@ The test `Ramms.Rtps.Cdr.Generated` holds every generated struct to the native t
 
 ## Setup
 
-1. Build the native library once, and again whenever `ThirdParty/versions.txt` or
-   `ThirdParty/ramms_rtps_native/` changes:
+1. Build the native library for each platform you build or package Unreal for, once, and again
+   whenever `ThirdParty/versions.txt` or `ThirdParty/ramms_rtps_native/` changes. Each lands in
+   `ThirdParty/install/<Platform>`:
 
-   ```powershell
-   Plugins/RammsRtps/ThirdParty/build.ps1
-   ```
+   | Platform | On | Run |
+   | --- | --- | --- |
+   | Win64 | Windows | `Plugins/RammsRtps/ThirdParty/build.ps1` |
+   | Linux, LinuxArm64 (e.g. a Jetson) | Windows, packaging for Linux | `build.ps1 -Platform Linux` or `-Platform LinuxArm64` |
+   | Linux, LinuxArm64 | Linux | `Plugins/RammsRtps/ThirdParty/build.sh --engine <UE_5.8>` (`--platform LinuxArm64` to cross-compile) |
+   | Mac | macOS | `Plugins/RammsRtps/ThirdParty/build.sh` |
 
-   It needs Visual Studio 2022 (C++), CMake 3.24+, Ninja (Visual Studio's) and git. It
-   fetches the pinned espp and rammp-rtps sources into `ThirdParty/src` and installs into
-   `ThirdParty/install/Win64`.
-   - Without it the plugin still compiles, but the participant never starts.
+   - **All:** CMake 3.24+, Ninja (or make) and git. The scripts fetch the pinned espp and rammp-rtps sources into `ThirdParty/src`.
+   - **Windows:** Visual Studio 2022 (C++). For Linux targets, Unreal's Linux cross toolchain for UE 5.8 (`v26_clang-20.1.8-rockylinux8`, which sets `LINUX_MULTIARCH_ROOT`), as for any Linux packaging from Windows.
+   - **Linux:** `--engine` builds with Unreal's own bundled clang and libc++, the C++ runtime the module links. Without it the system compiler builds only the tools, into `install/<Platform>-tools`, which Unreal doesn't read.
+   - **macOS:** Xcode 15.2 or later, as for Unreal 5.8. The library is universal (arm64 + x86_64) for macOS 14.0 and later.
+   - Without an install for a platform the plugin still compiles there, but the participant never starts.
    - With a stale install (other pinned commits, or an edited facade) the Unreal build stops and says so.
 
 2. Rebuild the Unreal target (RammsEditor, or whichever you run) and restart the editor. A target
    built before step 1 has RTPS compiled out. The rebuild compiles it back in, since the build
-   re-reads the install when `install/Win64/INSTALLED.txt` appears or changes. The restart loads
-   the rebuilt module.
+   re-reads the install when `install/<Platform>/INSTALLED.txt` appears or changes. The restart
+   loads the rebuilt module.
 
 3. Turn it on: **Project Settings > Plugins > RAMMS RTPS > Enabled**, or `-RammsRtps` on the
    command line. It is off by default: it announces the simulator on the network.
@@ -170,8 +175,9 @@ and use `Refuse` on machines that should never drive real hardware.
 
 ## Check it without ROS
 
-`ThirdParty/install/Win64/bin/ramms_rtps_echo.exe` (on domain 46 unless `--domain` says otherwise) subscribes to the three topics and
-prints what arrives each second. It exits 0 when every topic delivered.
+Two tools come with each install, in `ThirdParty/install/<Platform>/bin`:
+- **`ramms_rtps_selftest`:** the native library on this machine, without Unreal. Two participants on test domain 201 exchange an Odometry and a service call, and it prints PASS. Run it first on a new platform or device (a Jetson: copy it there; it needs only glibc).
+- **`ramms_rtps_echo`:** subscribes to the three base topics, on domain 46 unless `--domain` says otherwise, and prints what arrives each second. It exits 0 when every topic delivered.
 
 With espp's Python package (built from espp main: `Config.domain_id` came with esp-cpp/espp#981, which no release has yet):
 
@@ -190,10 +196,11 @@ With ROS 2: `ROS_DOMAIN_ID=46 ros2 topic echo /base/odom`.
   - Its one header, `ramms_rtps/participant.hpp`, is plain C++20. espp, the cdr serializer and the platform's socket headers stay inside the library.
   - It is formatted in espp's style, with its own `.clang-format`, not the Unreal module's.
   - Message types are instantiated one per translation unit: MSVC 19.44 crashes (C1001) with all of them in one.
-  - `tools/ramms_rtps_echo.cpp` is the echo tool.
+  - `tools/ramms_rtps_echo.cpp` is the echo tool; `tools/ramms_rtps_selftest.cpp` the self-test.
 - **`ThirdParty/versions.txt`:** the pinned espp and rammp-rtps commits.
-  - `build.ps1` builds them.
-  - `facade_hash.ps1` and `RammsRtps.Build.cs` agree on the facade's source hash, so a stale install is caught.
+  - `build.ps1` (Windows) and `build.sh` (macOS, Linux) build them.
+  - `facade_hash.ps1`, `build.sh` and `RammsRtps.Build.cs` agree on the facade's source hash, so a stale install is caught.
+- **`.github/workflows/native.yml`:** CI builds the native library and runs the self-test on macOS (universal), Linux x86_64, Linux arm64 and Windows.
 - **`ThirdParty/ramms_rtps_native/include/ramms_rtps/cdr_stream.hpp`:** `CdrWriter` / `CdrReader`, one sample written or read field by field over espp's cdr stream layer, for code that knows its layout only at run time.
 - **`ThirdParty/ramms_rtps_native/tools/ramms_rtps_schema.cpp`:** the rammp-rtps types as JSON, for `Scripts/generate_messages.py`.
 - **`Source/RammsRtps/`:** the Unreal module.
@@ -214,8 +221,23 @@ With ROS 2: `ROS_DOMAIN_ID=46 ros2 topic echo /base/odom`.
 
 ## Platforms
 
-Win64 today. Linux and LinuxArm64 builds will follow RAMMS's URLab pattern: UE's clang and libc++
-cross toolchain, into `ThirdParty/install/Linux` and `LinuxArm64`.
+Win64, Linux, LinuxArm64 and Mac. The native library is built for each with the engine's own C++ runtime:
+- **Win64:** MSVC.
+- **Linux and LinuxArm64:** Unreal's clang 20 and libc++, the same toolchain URLab uses.
+- **Mac:** Apple clang, universal arm64 + x86_64.
+
+It uses only the platform's sockets and threads.
+
+What has been run where:
+
+| | Native library + self-test | Unreal module |
+| --- | --- | --- |
+| Win64 | built; self-test passes | editor, PIE and packaged game, all with RTPS |
+| Linux x86_64 | cross-built from Windows; CI: CI_LINUX | game target cross-compiles and links from Windows |
+| LinuxArm64 | cross-built from Windows; CI: CI_ARM64 | game target cross-compiles and links from Windows; not yet run on a Jetson |
+| Mac | CI: CI_MAC | not yet built: no Mac here |
+
+On a machine with several network interfaces (a Jetson: ethernet, wifi, docker0, l4tbr0), set **Interface Address**.
 
 ## Roadmap
 
