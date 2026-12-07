@@ -158,8 +158,9 @@ function Select-VcTools {
     foreach ($folder in Get-ChildItem -Path (Join-Path $root "VC/Tools/MSVC") -Directory -ErrorAction SilentlyContinue) {
       $cl = Join-Path $folder.FullName "bin/Hostx64/x64/cl.exe"
       if (-not (Test-Path $cl)) { continue }
-      $file = [version](Get-Item $cl).VersionInfo.FileVersion
-      $toolsets += [pscustomobject]@{ Root = $root; Folder = $folder.Name; Version = [version]"14.$($file.Minor).$($file.Build)" }
+      # The numeric parts, not FileVersion's text, which can carry a suffix ("19.29.30159.0 built by: ...").
+      $info = (Get-Item $cl).VersionInfo
+      $toolsets += [pscustomobject]@{ Root = $root; Folder = $folder.Name; Version = [version]"14.$($info.FileMinorPart).$($info.FileBuildPart)" }
     }
   }
   if (-not $toolsets) { throw "no MSVC toolset found: install Visual Studio's C++ x64 tools" }
