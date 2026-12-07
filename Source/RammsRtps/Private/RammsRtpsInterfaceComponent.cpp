@@ -67,7 +67,10 @@ void URammsRtpsInterfaceComponent::BeginPlay()
 	// already cleaned up what was made.
 	const uint32					  Generation = PlayGeneration;
 	const URammsRtpsInterfaceProfile* Used = Profile ? Profile.Get() : URammsRtpsInterfaceProfile::GetBuiltInBaseProfile();
-	for (const FRammsRtpsProfileEndpoint& Spec : Used->Endpoints)
+	// A copy: a Bind may edit the profile's endpoints (they are BlueprintReadWrite), which must not move the ones being
+	// started.
+	const TArray<FRammsRtpsProfileEndpoint> Specs = Used->Endpoints;
+	for (const FRammsRtpsProfileEndpoint& Spec : Specs)
 	{
 		if (Spec.bEnabled)
 		{
@@ -168,7 +171,6 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 		Off(Why.IsEmpty() ? FString(TEXT("the binding did not bind")) : Why);
 		return;
 	}
-	R.BindingIndex = Bindings.Add(Binding);
 
 	const FRammsRtpsQos							 Qos = RammsRtps::Qos(Spec.Reliability, Spec.Band);
 	const int32									 Index = Running.Num();
@@ -208,6 +210,8 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 				*R.ResponseType->GetName(), *Binding->GetClass()->GetName()));
 			break;
 	}
+	// Kept only with an endpoint that started: a binding whose endpoint is off gets no events (Resumed included).
+	R.BindingIndex = Bindings.Add(Binding);
 	Running.Add(R);
 }
 
@@ -449,6 +453,13 @@ void URammsRtpsInterfaceComponent::OnRequest(int32 RunningIndex, TConstArrayView
 			if (Generation != PlayGeneration)
 			{
 				Endpoints->Discard(Responder); // its server went with its play; the responder already did, too
+				return;
+			}
+			if (!IsPlayingRobot())
+			{
+				// Answer possessed another robot: this one neither replies nor keeps the service.
+				Endpoints->Discard(Responder);
+				UpdatePlaying();
 				return;
 			}
 			if (bAnswered && CheckType(Running[RunningIndex], Response, R.ResponseType, TEXT("Answer"))
