@@ -321,6 +321,7 @@ With ROS 2: `ROS_DOMAIN_ID=46 ros2 topic echo /base/odom`.
   - `Endpoints.Loopback`: topics and services both ways, over the wire, against a second participant.
   - `Endpoints.Services`: a service served again after its server left play, call deadlines, a late reply.
   - `Endpoints.Close`: a drain stops once a handler has stopped the participant.
+  - `Endpoints.Stale`: a request is not answered by a server binding that replaced the one it arrived under, and a call is not sent once its deadline has passed.
   - `Subsystem.Lifecycle`: Start and Stop, their events, restarting with other options, the refusals, and Start or Stop from the events.
   - `Settings`: the strict `-RammsRtpsDomain=` and the facade's domain check.
   - `Profile.Namespace` and `Ros`: `{ns}` and the RAMMP types' own topics, and the REP-103 conversions.
@@ -342,7 +343,7 @@ What has been run where:
 | Win64 | built; self-test passes | editor, PIE and packaged game, all with RTPS |
 | Linux x86_64 | cross-built from Windows; CI (Ubuntu 24.04, system clang + libc++): self-test passes | game target cross-compiles and links from Windows |
 | LinuxArm64 | cross-built from Windows; CI (Ubuntu 24.04 arm64, system clang + libc++): self-test passes | game target cross-compiles and links from Windows; not yet run on a Jetson |
-| Mac | CI (macos-latest, Xcode 26, universal, macOS 14.0 target): self-test passes as root on en0 and on loopback | not yet built: no Mac here |
+| Mac | CI (macos-latest, Xcode 26, universal, macOS 14.0 target): self-test passes as root on en0 and on loopback. Built with `build.sh` on an Apple silicon Mac (Xcode 27.2): self-test passes, not as root | editor (inside rammp-ui, Xcode 27.2) builds and links; `Ramms.Rtps` passes, 13/13, in an editor started from a terminal |
 
 On a machine with several network interfaces (a Jetson: ethernet, wifi, docker0, l4tbr0), set **Interface Address**.
 
