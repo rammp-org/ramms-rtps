@@ -66,7 +66,7 @@ int main(int argc, char **argv) {
                     static_cast<unsigned>(ramms_rtps::Participant::max_domain_id()));
         return 2;
       }
-      config.domain_id = static_cast<uint8_t>(value);
+      config.domain_id = static_cast<int>(value);
     } else if (std::strcmp(argv[i], "--interface") == 0 && has_value) {
       config.interface_address = argv[++i];
     } else if (std::strcmp(argv[i], "--seconds") == 0 && has_value) {
@@ -104,8 +104,7 @@ int main(int argc, char **argv) {
     tf.tf = m;
     tf.count++;
   });
-  std::printf("listening on domain %u for %d s\n", static_cast<unsigned>(participant.domain_id()),
-              seconds);
+  std::printf("listening on domain %d for %d s\n", participant.domain_id(), seconds);
 
   int last_imu = 0, last_odom = 0, last_tf = 0;
   for (int s = 0; s < seconds; ++s) {
