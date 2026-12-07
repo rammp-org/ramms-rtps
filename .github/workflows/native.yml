@@ -62,22 +62,20 @@ jobs:
           dir=$(ls -d ThirdParty/install/*/bin | head -1)
           "$dir/ramms_rtps_selftest" --seconds 30
 
-      # Which way a macOS runner allows the self-test's multicast (diagnostic, while it is worked
-      # out): as root, on loopback with a multicast route, or both.
-      - name: Self-test (macOS, variants)
+      # macOS's Local Network privacy (macOS 15 and later) refuses a process multicast to the LAN
+      # until someone allows it ("No route to host"), and nobody can allow the runner's. Root is
+      # exempt: the real interface as root. And loopback as the user, which needs only a multicast
+      # route on lo0 (macOS routes 224.0.0.0/4 to en0). On a Mac at a desk, allowing Local Network
+      # for the app is enough.
+      - name: Self-test (macOS, en0 as root)
         if: runner.os == 'macOS'
-        continue-on-error: true
+        run: sudo ThirdParty/install/Mac/bin/ramms_rtps_selftest --seconds 30
+
+      - name: Self-test (macOS, loopback)
+        if: runner.os == 'macOS'
         run: |
-          t=ThirdParty/install/Mac/bin/ramms_rtps_selftest
-          ifconfig lo0 | head -3
-          netstat -rn -f inet | grep -E "^(default|224|239)" || true
-          r() { echo "== $1"; shift; "$@" --seconds 12 2>/dev/null | grep -E "^(PASS|FAIL)$" || echo "(no result)"; }
-          r "user, default interface" $t
-          r "root, default interface" sudo $t
-          r "user, loopback, no route" $t --interface 127.0.0.1
           sudo route -n add -net 239.0.0.0/8 -interface lo0
-          r "user, loopback, route" $t --interface 127.0.0.1
-          r "root, loopback, route" sudo $t --interface 127.0.0.1
+          ThirdParty/install/Mac/bin/ramms_rtps_selftest --interface 127.0.0.1 --seconds 30
 
       - name: Self-test (Windows)
         if: runner.os == 'Windows'

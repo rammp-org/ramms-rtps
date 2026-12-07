@@ -239,7 +239,7 @@ What has been run where:
 
 On a machine with several network interfaces (a Jetson: ethernet, wifi, docker0, l4tbr0), set **Interface Address**.
 
-On macOS 15 and later, sending to the local network needs the app's **Local Network** permission: macOS asks the first time the editor or game starts RTPS, and **System Settings > Privacy & Security > Local Network** shows it later. Until it's allowed, every send fails with "No route to host" and nothing is discovered. Loopback needs no permission: `ramms_rtps_selftest --interface 127.0.0.1` runs on it, as the macOS CI does, since a CI runner can't be allowed.
+On macOS 15 and later, sending to the local network needs the app's **Local Network** permission: macOS asks the first time the editor or game starts RTPS, and **System Settings > Privacy & Security > Local Network** shows it later. Until it's allowed, every send fails with "No route to host" and nothing is discovered. Root is exempt, and so is loopback, but macOS routes multicast to `en0`: `sudo route -n add -net 239.0.0.0/8 -interface lo0` first, then `ramms_rtps_selftest --interface 127.0.0.1` runs on loopback. The macOS CI runs both ways, since a CI runner can't be allowed.
 
 ## Roadmap
 
