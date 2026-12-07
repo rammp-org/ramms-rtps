@@ -23,15 +23,48 @@ They match the real MIB's:
 - **Stamps:** wall-clock UTC.
 - **History:** a 16-sample ring, as on the robot's own boards.
 
-The possessed robot publishes them; when possession moves to another robot (the robot picker), its base topics move with it.
+The possessed robot publishes them, through its RTPS Interface running the built-in RAMMP base profile (see [A robot's interface](#a-robots-interface)). When possession moves to another robot (the robot picker), its base topics move with it.
 
 Known gaps:
 - **Odometry** is the base body's true motion, with no slip or drift model.
 - **`base_link`** is that body's origin. On Gen1 that is the MuJoCo chassis, not the wheel-axle centre, so turning in place shows a sideways velocity.
 
+## A robot's interface
+
+A robot's RTPS endpoints can be data: an **RTPS Interface Profile** (a data asset: Content Browser > Miscellaneous > Data Asset > `RammsRtpsInterfaceProfile`) lists them. Each endpoint has:
+
+- **Kind:** publish, subscribe, or serve a service.
+- **Topic:** `{ns}` in it becomes the interface's Namespace, so several robots can share a domain.
+- **Message Type:** the message struct (for a service, the request struct; Response Type is the reply's).
+- **QoS and rate:** reliability, band, and for a publisher its rate in Hz (0: every frame).
+- **Binding:** the object that moves the data between the robot and the message. A `RammsRtpsBinding` subclass, in C++ or Blueprint, overrides:
+  - **Bind:** find what it needs on the robot (false, with a reason, turns the endpoint off);
+  - **Fill:** a publisher's message, each time it is due (false: no sample this time);
+  - **Consume:** each received sample;
+  - **Answer:** a request, into the response.
+
+  The built-in bindings are **Base Odometry**, **Base TF (odom -> base_link)** and **IMU**.
+
+The **RTPS Interface** component runs a profile on a robot. It copies each binding for that robot, makes the endpoints when play begins, and removes them when it ends.
+- The possessed robot gets one from `URammsRtpsWorldSubsystem`, running Project Settings' **Robot Profile**: by default, the built-in RAMMP base (odometry, TF and IMU at 50 Hz).
+- Place one on a robot Blueprint by hand to give that robot its own profile.
+- **Only While Possessed** (on by default): a robot that isn't the first local player's pawn neither publishes nor acts on what it receives, so one robot plays the robot at a time.
+- Its Details panel shows one status line per endpoint (what it does, or why it is off), and counts of samples published, received and answered.
+
+**`URammsRtpsRosLibrary`** has the Unreal/ROS conversions a binding needs (REP-103: x forward, y left, z up, metres):
+
+| Node | Does |
+| --- | --- |
+| To / From ROS Position | centimetres to metres, y mirrored |
+| To / From ROS Vector | y mirrored, times Scale (0.01 for cm/s or cm/s² to m/s or m/s²) |
+| To / From ROS Quaternion | x and z negated (a rotation is a pseudovector) |
+| To / From ROS Angular Velocity | x and z negated |
+| Wall Clock Stamp | now, UTC, as the real robot stamps |
+| Make Header | a stamped header with a frame id |
+
 ## Your own topics and services
 
-Add these components to any actor, robot Blueprints included, and set them up in the Details panel:
+For endpoints that belong to one actor rather than to a robot's interface, add these components to any actor, robot Blueprints included, and set them up in the Details panel:
 
 | Component | Does |
 | --- | --- |
@@ -110,7 +143,8 @@ The test `Ramms.Rtps.Cdr.Generated` holds every generated struct to the native t
 | Interface Address | `-RammsRtpsInterface=A.B.C.D` | auto | set it when the machine has several networks (Hyper-V, WSL) |
 | Interface Netmask | | the interface's | |
 | Domain Zero Policy | `-RammsRtpsDomainZero=Allow\|Warn\|Refuse` | Warn | domain 0 is the real robots' domain |
-| Publish Base Topics | | on | the possessed robot's odometry, TF and IMU |
+| Publish Base Topics | | on | give the possessed robot its RTPS Interface |
+| Robot Profile | | empty: the built-in RAMMP base | the profile that interface runs |
 
 The settings are Blueprint- and Python-visible (`unreal.get_default_object(unreal.RammsRtpsSettings)`); a change takes effect at the next play.
 
@@ -124,7 +158,7 @@ hardware-in-the-loop benches on an isolated network, with a warning (`Warn`) or 
 `ThirdParty/install/Win64/bin/ramms_rtps_echo.exe --domain 46` subscribes to the three topics and
 prints what arrives each second. It exits 0 when every topic delivered.
 
-With espp's Python package (a release with `Config.domain_id`, esp-cpp/espp#981):
+With espp's Python package (built from espp main: `Config.domain_id` came with esp-cpp/espp#981, which no release has yet):
 
 ```python
 import espp
@@ -148,7 +182,9 @@ With ROS 2: `ROS_DOMAIN_ID=46 ros2 topic echo /base/odom`.
 - **`ThirdParty/ramms_rtps_native/tools/ramms_rtps_schema.cpp`:** the rammp-rtps types as JSON, for `Scripts/generate_messages.py`.
 - **`Source/RammsRtps/`:** the Unreal module.
   - `URammsRtpsSubsystem` owns the participant for the game instance's lifetime.
-  - `URammsRtpsWorldSubsystem` adds `URammsRtpsBaseTopicsComponent` to the possessed robot.
+  - `URammsRtpsWorldSubsystem` gives the possessed robot a `URammsRtpsInterfaceComponent`.
+  - `URammsRtpsInterfaceProfile`, `URammsRtpsBinding` and `URammsRtpsInterfaceComponent`: a robot's interface as data, its bindings, and the component that runs it. `RammsRtpsBaseBindings.h` has the built-in base bindings.
+  - `URammsRtpsRosLibrary`: the Unreal/ROS conversions.
   - `FRammsRtpsEndpoints` holds the components' endpoints: writers, readers fanned out to subscribers, service servers and calls. espp's threads only queue; the subsystem hands out at the start of each world tick.
   - `FRammsRtpsCdr`: any struct to and from CDR.
   - `RammpMessages.h`: the generated RAMMP structs.
@@ -156,6 +192,9 @@ With ROS 2: `ROS_DOMAIN_ID=46 ros2 topic echo /base/odom`.
   - `Cdr.Conformance` and `Cdr.Generated`: byte-for-byte against espp's cdr.
   - `Cdr.RoundTrip`: every mapping, plus bad input.
   - `Endpoints.Loopback`: topics and services both ways, over the wire, against a second participant.
+  - `Endpoints.Services`: a service served again after its server left play, call deadlines, a late reply.
+  - `Profile.BuiltIn` and `Ros`: the built-in base profile, and the REP-103 conversions.
+  - `NextSlot`: a publisher's rate after a slow frame.
 
 ## Platforms
 
@@ -165,7 +204,7 @@ cross toolchain, into `ThirdParty/install/Linux` and `LinuxArm64`.
 ## Roadmap
 
 Later phases of the integration:
-- interface profiles (a robot's endpoints as data) and an RTPS editor panel;
+- an RTPS editor panel (the participant, its endpoints and what it has discovered);
 - the full MIB contract;
 - the Kinova arm through its real driver;
 - the sensors;

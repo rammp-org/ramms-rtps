@@ -144,8 +144,8 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 	}
 	R.BindingIndex = Bindings.Add(Binding);
 
-	const FRammsRtpsQos Qos = RammsRtps::Qos(Spec.Reliability, Spec.Band);
-	const int32			Index = Running.Num();
+	const FRammsRtpsQos							 Qos = RammsRtps::Qos(Spec.Reliability, Spec.Band);
+	const int32									 Index = Running.Num();
 	TWeakObjectPtr<URammsRtpsInterfaceComponent> Weak(this);
 	switch (Spec.Kind)
 	{
@@ -159,14 +159,11 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 				Spec.RateHz > 0.0f ? *FString::Printf(TEXT("%.0f Hz"), Spec.RateHz) : TEXT("every frame"), *Binding->GetClass()->GetName()));
 			break;
 		case ERammsRtpsEndpointKind::Subscribe:
-			R.SubscriptionId = Endpoints->Subscribe(R.Topic, TypeName, Qos, Spec.Delivery, 16,
-				[Weak, Index](TConstArrayView<uint8> Bytes) {
+			R.SubscriptionId = Endpoints->Subscribe(R.Topic, TypeName, Qos, Spec.Delivery, 16, [Weak, Index](TConstArrayView<uint8> Bytes) {
 					if (URammsRtpsInterfaceComponent* Self = Weak.Get())
 					{
 						Self->OnSample(Index, Bytes);
-					}
-				},
-				Error);
+					} }, Error);
 			if (R.SubscriptionId == 0)
 			{
 				Off(Error);
@@ -175,14 +172,11 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 			Status.Add(FString::Printf(TEXT("%s: subscribed (%s, %s)"), *R.Topic, *Spec.MessageType->GetName(), *Binding->GetClass()->GetName()));
 			break;
 		case ERammsRtpsEndpointKind::ServiceServer:
-			R.ServerId = Endpoints->AddServiceServer(R.Topic, TypeName, Spec.Band,
-				[Weak, Index](TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder) {
+			R.ServerId = Endpoints->AddServiceServer(R.Topic, TypeName, Spec.Band, [Weak, Index](TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder) {
 					if (URammsRtpsInterfaceComponent* Self = Weak.Get())
 					{
 						Self->OnRequest(Index, Bytes, Responder);
-					}
-				},
-				Error);
+					} }, Error);
 			if (R.ServerId == 0)
 			{
 				Off(Error);
@@ -230,8 +224,7 @@ void URammsRtpsInterfaceComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		{
 			continue;
 		}
-		// The next slot after now: a slow frame skips slots rather than bursting to catch up.
-		R.NextTime = FMath::Max(R.NextTime + R.Period, Now);
+		R.NextTime = RammsRtps::NextSlot(R.NextTime, R.Period, Now);
 		URammsRtpsBinding* Binding = Bindings.IsValidIndex(R.BindingIndex) ? Bindings[R.BindingIndex].Get() : nullptr;
 		if (!Binding)
 		{

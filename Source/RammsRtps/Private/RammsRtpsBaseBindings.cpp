@@ -90,10 +90,13 @@ bool URammsRtpsOdometryBinding::Fill_Implementation(FInstancedStruct& Message)
 	}
 	const FTransform Pose = Base->GetComponentTransform();
 	const double	 Time = PoseTime();
-	// A gap (the robot paused while not possessed, a hitch) starts the differencing again rather than averaging across it.
+	// A gap (the robot paused while not possessed, a hitch) starts the differencing again rather than averaging across
+	// it, and drops the twist from before it: the first odometry after it says zero.
 	if (bHavePrevious && Time - PreviousTime > 0.5)
 	{
 		bHavePrevious = false;
+		LinearBody = FVector::ZeroVector;
+		AngularBody = FVector::ZeroVector;
 	}
 	if (bHavePrevious && Time > PreviousTime)
 	{
