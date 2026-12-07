@@ -38,7 +38,11 @@ namespace
 		TSharedPtr<ramms_rtps::ServiceResponder> Responder;
 	};
 
-	/** A service's name as espp spells its DDS topics: trimmed, one leading '/' dropped (espp's strip_leading_slash). */
+	/**
+	 * The name a service's DDS topics carry: espp drops one leading '/' from the name it is given (strip_leading_slash),
+	 * so this is the trimmed name less one leading '/'. It keys servers and clients; espp itself is given the trimmed
+	 * name, never this one, so the slash is dropped once ("/a" and "a" are one service, rq/aRequest; "//a" is another).
+	 */
 	FString CanonicalServiceName(const FString& Service)
 	{
 		FString Name = Service.TrimStartAndEnd();
@@ -334,8 +338,8 @@ int32 FRammsRtpsEndpoints::Dropped(int32 Id) const
 
 int32 FRammsRtpsEndpoints::AddServiceServer(const FString& ServiceAsGiven, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error)
 {
-	// One name per service, as espp spells its topics ("/a" and "a" are both rq/aRequest): the same service is never
-	// served twice, nor its clients kept apart.
+	// Keyed by the name its topics carry ("/a" and "a" are both rq/aRequest): the same service is never served twice,
+	// nor its clients kept apart.
 	const FString Service = CanonicalServiceName(ServiceAsGiven);
 	if (const int32* Existing = Impl->ServerKeys.Find(Service))
 	{
@@ -370,7 +374,7 @@ int32 FRammsRtpsEndpoints::AddServiceServer(const FString& ServiceAsGiven, const
 	};
 	ramms_rtps::ServiceOptions Options;
 	Options.band = static_cast<ramms_rtps::Band>(static_cast<uint8>(Band));
-	if (!Impl->Participant.add_service_server(TCHAR_TO_UTF8(*Service), TCHAR_TO_UTF8(*TypeName), std::move(OnRequest), Options))
+	if (!Impl->Participant.add_service_server(TCHAR_TO_UTF8(*ServiceAsGiven.TrimStartAndEnd()), TCHAR_TO_UTF8(*TypeName), std::move(OnRequest), Options))
 	{
 		Error = FString::Printf(TEXT("the participant refused a server for %s (%s): see the log"), *Service, *TypeName);
 		return 0;
@@ -446,7 +450,7 @@ int64 FRammsRtpsEndpoints::Call(const FString& ServiceAsGiven, const FString& Ty
 	{
 		ramms_rtps::ServiceOptions Options;
 		Options.request_timeout_ms = TimeoutMs;
-		auto Created = Impl->Participant.add_service_client(TCHAR_TO_UTF8(*Service), TCHAR_TO_UTF8(*TypeName), Options);
+		auto Created = Impl->Participant.add_service_client(TCHAR_TO_UTF8(*ServiceAsGiven.TrimStartAndEnd()), TCHAR_TO_UTF8(*TypeName), Options);
 		if (!Created)
 		{
 			if (Done)
