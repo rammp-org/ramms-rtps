@@ -1,0 +1,85 @@
+# The native library on every platform the plugin supports, without Unreal: ThirdParty/build.sh
+# (macOS, Linux) or build.ps1 (Windows) from the pinned sources, then ramms_rtps_selftest (two
+# participants, a topic and a service) on the runner. The Unreal module itself is built locally
+# (no engine on these runners).
+name: native
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (universal)
+            os: macos-latest
+          - name: Linux x86_64
+            os: ubuntu-24.04
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+          - name: Windows
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang libc++-dev libc++abi-dev
+
+      - name: Tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja
+          xcodebuild -version
+
+      - name: Build (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: ThirdParty/build.sh
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ThirdParty/build.ps1
+
+      - name: What was built (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          lipo -archs ThirdParty/install/Mac/lib/libramms_rtps_native.a
+          lipo -archs ThirdParty/install/Mac/bin/ramms_rtps_selftest
+          otool -l ThirdParty/install/Mac/bin/ramms_rtps_selftest | grep -A3 LC_BUILD_VERSION | head -4
+          cat ThirdParty/install/Mac/INSTALLED.txt
+
+      - name: Self-test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dir=$(ls -d ThirdParty/install/*/bin | head -1)
+          "$dir/ramms_rtps_selftest" --seconds 30
+
+      # macOS's Local Network privacy (macOS 15 and later) refuses a process multicast to the LAN
+      # until someone allows it ("No route to host"), and nobody can allow the runner's. Root is
+      # exempt: the real interface as root. And loopback as the user, which needs only a multicast
+      # route on lo0 (macOS routes 224.0.0.0/4 to en0). On a Mac at a desk, allowing Local Network
+      # for the app is enough.
+      - name: Self-test (macOS, en0 as root)
+        if: runner.os == 'macOS'
+        run: sudo ThirdParty/install/Mac/bin/ramms_rtps_selftest --seconds 30
+
+      - name: Self-test (macOS, loopback)
+        if: runner.os == 'macOS'
+        run: |
+          sudo route -n add -net 239.0.0.0/8 -interface lo0
+          ThirdParty/install/Mac/bin/ramms_rtps_selftest --interface 127.0.0.1 --seconds 30
+
+      - name: Self-test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ThirdParty/install/Win64/bin/ramms_rtps_selftest.exe --seconds 30
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

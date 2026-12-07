@@ -1,6 +1,7 @@
 # ramms_rtps_native: the RTPS participant the RammsRtps Unreal module links, built outside
-# UBT. Run ../build.ps1 rather than this directly: it fetches the pinned sources
-# (../versions.txt) and passes them in.
+# UBT. Run ../build.ps1 (Windows: Win64, Linux and LinuxArm64 cross-compiled) or ../build.sh
+# (macOS, Linux) rather than this directly: they fetch the pinned sources
+# (../versions.txt) and pass them in.
 #
 #   ESPP_SOURCE_DIR        an espp checkout (with the submodules its host library uses)
 #   RAMMP_RTPS_SOURCE_DIR  a rammp-rtps checkout
@@ -11,6 +12,7 @@
 #   include/messages.hpp, messages/...  rammp-rtps' message structs (plain C++20)
 #   lib/ramms_rtps_native + lib/espp_pc  the static libraries to link
 #   bin/ramms_rtps_echo                  the echo tool
+#   bin/ramms_rtps_selftest              the library on this platform, without Unreal
 
 cmake_minimum_required(VERSION 3.24)
 project(ramms_rtps_native LANGUAGES CXX)
@@ -135,7 +137,10 @@ if(RAMMS_RTPS_BUILD_TOOLS)
   target_include_directories(ramms_rtps_schema PRIVATE "${RAMMP_RTPS_INCLUDE}"
                                                        "${RAMMP_RTPS_SERVICES_INCLUDE}")
   target_link_libraries(ramms_rtps_schema PRIVATE espp::espp)
-  install(TARGETS ramms_rtps_echo ramms_rtps_schema RUNTIME DESTINATION bin)
+  # The library on this platform without Unreal: two participants, a topic and a service.
+  add_executable(ramms_rtps_selftest tools/ramms_rtps_selftest.cpp)
+  target_link_libraries(ramms_rtps_selftest PRIVATE ramms_rtps_native espp::espp)
+  install(TARGETS ramms_rtps_echo ramms_rtps_schema ramms_rtps_selftest RUNTIME DESTINATION bin)
 endif()
 
 install(TARGETS ramms_rtps_native ARCHIVE DESTINATION lib)

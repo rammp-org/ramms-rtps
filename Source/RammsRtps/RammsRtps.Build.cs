@@ -32,13 +32,15 @@ public class RammsRtps : ModuleRules
 		AddNative(Target);
 	}
 
-	// The prebuilt ramms_rtps_native + espp_pc (ThirdParty/build.ps1). Without an install the
-	// module compiles to a participant that never starts (RAMMS_RTPS_WITH_NATIVE=0), so the
-	// project builds before anyone has run build.ps1.
+	// The prebuilt ramms_rtps_native + espp_pc, per target platform in ThirdParty/install/<Platform>
+	// (Win64, Linux, LinuxArm64, Mac): ThirdParty/build.ps1 on Windows (Win64, and Linux / LinuxArm64
+	// cross-compiled), ThirdParty/build.sh on macOS and Linux. Without an install the module
+	// compiles to a participant that never starts (RAMMS_RTPS_WITH_NATIVE=0), so the project
+	// builds before anyone has run them.
 	private void AddNative(ReadOnlyTargetRules Target)
 	{
 		string ThirdParty = Path.Combine(PluginDirectory, "ThirdParty");
-		string PlatformDir = Target.Platform == UnrealTargetPlatform.Win64 ? "Win64" : Target.Platform.ToString();
+		string PlatformDir = Target.Platform.ToString();
 		string Install = Path.Combine(ThirdParty, "install", PlatformDir);
 		string Installed = Path.Combine(Install, "INSTALLED.txt");
 
@@ -57,8 +59,8 @@ public class RammsRtps : ModuleRules
 		if (!File.Exists(Installed))
 		{
 			PublicDefinitions.Add("RAMMS_RTPS_WITH_NATIVE=0");
-			Console.WriteLine("RammsRtps: no native install for {0} ({1}); run ThirdParty/build.ps1. Building without RTPS.",
-				PlatformDir, Install);
+			Console.WriteLine("RammsRtps: no native install for {0} ({1}); run ThirdParty/{2}. Building without RTPS.", PlatformDir, Install,
+				BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Win64 ? "build.ps1 -Platform " + PlatformDir : "build.sh");
 			return;
 		}
 
@@ -77,6 +79,17 @@ public class RammsRtps : ModuleRules
 			PublicAdditionalLibraries.Add(Path.Combine(LibDir, "ramms_rtps_native.lib"));
 			PublicAdditionalLibraries.Add(Path.Combine(LibDir, "espp_pc.lib"));
 			PublicSystemLibraries.AddRange(new string[] { "ws2_32.lib", "iphlpapi.lib", "winmm.lib" });
+		}
+		else
+		{
+			// Linux, LinuxArm64 (Unreal's clang + libc++) and Mac (Apple clang, universal): static
+			// archives, built with the engine's own C++ runtime, and only POSIX underneath.
+			PublicAdditionalLibraries.Add(Path.Combine(LibDir, "libramms_rtps_native.a"));
+			PublicAdditionalLibraries.Add(Path.Combine(LibDir, "libespp_pc.a"));
+			if (Target.Platform.IsInGroup(UnrealPlatformGroup.Linux))
+			{
+				PublicSystemLibraries.Add("pthread");
+			}
 		}
 	}
 
@@ -114,7 +127,7 @@ public class RammsRtps : ModuleRules
 		{
 			Problems.Add("ramms_rtps_native changed since it was built");
 		}
-		string Message = "RammsRtps: the native install is stale (" + string.Join("; ", Problems) + "). Run ThirdParty/build.ps1.";
+		string Message = "RammsRtps: the native install is stale (" + string.Join("; ", Problems) + "). Run ThirdParty/build.ps1 -Platform " + Path.GetFileName(Path.GetDirectoryName(Installed)) + " (Windows) or ThirdParty/build.sh (macOS, Linux).";
 		if (Unpinned && !bFacadeStale)
 		{
 			Console.WriteLine("Warning: " + Message);
