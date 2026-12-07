@@ -55,8 +55,18 @@ void URammsRtpsWorldSubsystem::Tick(float DeltaTime)
 	{
 		return; // placed by hand
 	}
+	// Empty: the built-in base. Set but not loaded (a missing asset, or one not cooked): no interface rather than the
+	// built-in one, which would publish topics nobody asked for.
+	const TSoftObjectPtr<URammsRtpsInterfaceProfile>& Wanted = GetDefault<URammsRtpsSettings>()->RobotProfile;
+	URammsRtpsInterfaceProfile*						  Profile = Wanted.IsNull() ? nullptr : Wanted.LoadSynchronous();
+	if (!Wanted.IsNull() && !Profile)
+	{
+		UE_LOG(LogRammsRtps, Error, TEXT("The Robot Profile %s did not load: %s gets no RTPS interface (Project Settings > Plugins > RAMMS RTPS)"),
+			*Wanted.ToString(), *Pawn->GetName());
+		return;
+	}
 	URammsRtpsInterfaceComponent* Component = NewObject<URammsRtpsInterfaceComponent>(Pawn, TEXT("RammsRtpsInterface"), RF_Transient);
-	Component->Profile = GetDefault<URammsRtpsSettings>()->RobotProfile.LoadSynchronous(); // empty: the built-in base
+	Component->Profile = Profile;
 	Component->RegisterComponent();
 	Added = Component;
 	UE_LOG(LogRammsRtps, Log, TEXT("Gave %s its RTPS interface"), *Pawn->GetName());

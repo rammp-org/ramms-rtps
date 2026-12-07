@@ -262,6 +262,11 @@ void URammsRtpsInterfaceComponent::UpdatePlaying()
 			{
 				return; // the event ended this component's play
 			}
+			if (!IsPlayingRobot())
+			{
+				UpdatePlaying(); // the event possessed another robot: let go of the services, and stop
+				return;
+			}
 		}
 	}
 }
@@ -378,6 +383,11 @@ void URammsRtpsInterfaceComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		const bool bFilled = Binding->Fill(Message);
 		if (Generation != PlayGeneration)
 		{
+			return;
+		}
+		if (!IsPlayingRobot())
+		{
+			UpdatePlaying(); // Fill possessed another robot: this one stops publishing now
 			return;
 		}
 		FRunning& R = Running[Index]; // the array is the same (same play), but found again after the event

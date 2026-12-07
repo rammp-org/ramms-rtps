@@ -50,6 +50,7 @@ A robot's RTPS endpoints can be data: an **RTPS Interface Profile** (a data asse
 
 The **RTPS Interface** component runs a profile on a robot. It copies each binding for that robot, makes the endpoints when play begins, and removes them when it ends.
 - The possessed robot gets one from `URammsRtpsWorldSubsystem`, running Project Settings' **Robot Profile**: by default, the built-in RAMMP base (odometry, TF and IMU at 50 Hz).
+  - A Robot Profile that is set but does not load (missing, or not cooked into a package: add its folder to **Additional Asset Directories to Cook**) gives the robot no interface, with an error in the log, rather than the built-in one.
 - Place one on a robot Blueprint by hand to give that robot its own profile.
 - **Only While Possessed** (on by default): a robot that isn't the first local player's pawn neither publishes nor acts on what it receives, so one robot plays the robot at a time. Its services are served only while it plays the robot, so the robot that does can serve them.
 - Its Details panel shows one status line per endpoint (what it does, or why it is off), and counts of samples published, received and answered.
