@@ -17,18 +17,31 @@
   build refuses the install, unless -AllowUnpinned (its INSTALLED.txt then says so and
   Build.cs only warns).
 
+  Win64 is built with the MSVC toolset Unreal builds with, not simply the newest installed: a
+  library built with a newer toolset's STL needs symbols the older runtime Unreal links lacks
+  (LNK2019 __std_min_element_8u, with 14.51 next to Unreal 5.8's 14.50). The script picks it as
+  UnrealBuildTool does, from the engine's Config/Windows/Windows_SDK.json (its preferred and banned
+  versions); the engine is the one the project's .uproject names, or -EngineDir. -VcToolsVersion
+  picks one by hand (a folder name under VC/Tools/MSVC, e.g. 14.50.35717).
+
 .EXAMPLE
   ./build.ps1
 .EXAMPLE
   ./build.ps1 -Platform LinuxArm64
 .EXAMPLE
   ./build.ps1 -EsppSource C:/src/espp
+.EXAMPLE
+  ./build.ps1 -VcToolsVersion 14.50.35717
 #>
 param(
   [ValidateSet("Win64", "Linux", "LinuxArm64")] [string] $Platform = "Win64",
   [string] $EsppSource = "",
   [string] $RammpRtpsSource = "",
-  [switch] $AllowUnpinned
+  [switch] $AllowUnpinned,
+  # Win64: the engine whose MSVC toolset to match (default: the project's, from its .uproject).
+  [string] $EngineDir = "",
+  # Win64: an MSVC toolset by hand (a folder under VC/Tools/MSVC), instead of the engine's choice.
+  [string] $VcToolsVersion = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -100,17 +113,106 @@ if ($unpinned -and -not $AllowUnpinned) {
 # Visual Studio generator's compiler check links a Debug program, which needs the debug CRT.)
 function Get-VsRoot {
   $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
-  if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found: install Visual Studio 2022 with C++" }
+  if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found: install Visual Studio 2022 or 2026 with C++" }
   return (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
 }
+
+# The engine the project builds with: -EngineDir, or the .uproject's EngineAssociation (an
+# installed engine, "5.8", or a source build's id), as the launcher and UnrealVersionSelector
+# register them. $null when it cannot be found.
+function Find-EngineDir {
+  if ($EngineDir) { return (Resolve-Path $EngineDir).Path }
+  $dir = Split-Path -Parent (Split-Path -Parent $here)  # ThirdParty -> RammsRtps -> its parent
+  $uproject = $null
+  for ($i = 0; $i -lt 4 -and $dir -and -not $uproject; $i++) {
+    $uproject = Get-ChildItem -Path $dir -Filter *.uproject -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    $dir = Split-Path -Parent $dir
+  }
+  if (-not $uproject) { return $null }
+  $association = (Get-Content $uproject.FullName -Raw | ConvertFrom-Json).EngineAssociation
+  if (-not $association) { return $null }
+  $installed = Get-ItemProperty "HKLM:\SOFTWARE\EpicGames\Unreal Engine\$association" -ErrorAction SilentlyContinue
+  if ($installed -and $installed.InstalledDirectory) { return $installed.InstalledDirectory }
+  $builds = Get-ItemProperty "HKCU:\Software\Epic Games\Unreal Engine\Builds" -ErrorAction SilentlyContinue
+  if ($builds -and $builds.$association) { return $builds.$association }
+  $default = Join-Path $env:ProgramFiles "Epic Games\UE_$association"
+  if (Test-Path $default) { return $default }
+  return $null
+}
+
+# "14.50.35717-14.50.99999" holds $v?
+function Test-InRange([version] $v, [string] $range) {
+  $lo, $hi = $range.Split("-")
+  return ($v -ge [version]$lo) -and ($v -le [version]$hi)
+}
+
+# The MSVC toolset folder (under VC/Tools/MSVC) to build with: the one UnrealBuildTool picks.
+# UBT goes by the compiler's own version (cl.exe's, as 14.<minor>.<build>; the folder name can be
+# older), takes the first of the engine's preferred ranges that an installed, unbanned toolset is
+# in, and the newest toolset in it; with none preferred, the newest unbanned one.
+function Select-VcTools {
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio/Installer/vswhere.exe"
+  $roots = & $vswhere -all -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+  $toolsets = @()
+  foreach ($root in $roots) {
+    foreach ($folder in Get-ChildItem -Path (Join-Path $root "VC/Tools/MSVC") -Directory -ErrorAction SilentlyContinue) {
+      $cl = Join-Path $folder.FullName "bin/Hostx64/x64/cl.exe"
+      if (-not (Test-Path $cl)) { continue }
+      # The numeric parts, not FileVersion's text, which can carry a suffix ("19.29.30159.0 built by: ...").
+      $info = (Get-Item $cl).VersionInfo
+      $toolsets += [pscustomobject]@{ Root = $root; Folder = $folder.Name; Version = [version]"14.$($info.FileMinorPart).$($info.FileBuildPart)" }
+    }
+  }
+  if (-not $toolsets) { throw "no MSVC toolset found: install Visual Studio's C++ x64 tools" }
+  if ($VcToolsVersion) {
+    $pick = $toolsets | Where-Object { $_.Folder -eq $VcToolsVersion } | Select-Object -First 1
+    if (-not $pick) { throw "-VcToolsVersion ${VcToolsVersion}: not installed (have $(($toolsets.Folder | Sort-Object -Unique) -join ', '))" }
+    return $pick
+  }
+  $engine = Find-EngineDir
+  $sdkJson = if ($engine) { Join-Path $engine "Engine/Config/Windows/Windows_SDK.json" } else { $null }
+  if (-not $sdkJson -or -not (Test-Path $sdkJson)) {
+    $pick = $toolsets | Sort-Object Version -Descending | Select-Object -First 1
+    Write-Warning ("Unreal's MSVC choice is unknown (no engine found: pass -EngineDir): building with the newest, $($pick.Folder). " +
+      "If Unreal builds with an older one, the module will not link (LNK2019 __std_*): then pass -VcToolsVersion.")
+    return $pick
+  }
+  $sdk = Get-Content $sdkJson -Raw | ConvertFrom-Json
+  $allowed = $toolsets | Where-Object {
+    $v = $_.Version
+    (-not $sdk.MinimumVisualCppVersion -or $v -ge [version]$sdk.MinimumVisualCppVersion) -and
+    -not ($sdk.BannedVisualCppVersions | Where-Object { Test-InRange $v $_ })
+  }
+  foreach ($range in $sdk.PreferredVisualCppVersions) {
+    $pick = $allowed | Where-Object { Test-InRange $_.Version $range } | Sort-Object Version -Descending | Select-Object -First 1
+    if ($pick) { return $pick }
+  }
+  $pick = $allowed | Sort-Object Version -Descending | Select-Object -First 1
+  if (-not $pick) { throw "no installed MSVC toolset is one Unreal ($engine) allows: see its Config/Windows/Windows_SDK.json" }
+  return $pick
+}
+
 function Import-VcVars {
-  if ($env:VCToolsInstallDir) { return }
-  $vcvars = Join-Path (Get-VsRoot) "VC/Auxiliary/Build/vcvars64.bat"
+  $tools = Select-VcTools
+  if ($env:VCToolsInstallDir) {
+    # Already in an MSVC environment (a Developer prompt): used as it is, but say when it is not
+    # the toolset Unreal builds with.
+    $current = Split-Path -Leaf $env:VCToolsInstallDir.TrimEnd('\', '/')
+    if ($current -ne $tools.Folder) {
+      Write-Warning "This shell's MSVC toolset is $current; Unreal builds with $($tools.Folder). Run from a plain shell (or pass -VcToolsVersion $current to mean it)."
+    }
+    $script:vcToolset = $current
+    return
+  }
+  $vcvars = Join-Path $tools.Root "VC/Auxiliary/Build/vcvars64.bat"
   if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found" }
+  Write-Host "MSVC toolset $($tools.Folder) (cl $($tools.Version)), as Unreal builds with"
   # 2>nul: vcvars looks for vswhere on PATH first and says so on stderr.
-  cmd /c "`"$vcvars`" >nul 2>nul && set" | ForEach-Object {
+  cmd /c "`"$vcvars`" -vcvars_ver=$($tools.Folder) >nul 2>nul && set" | ForEach-Object {
     if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
   }
+  if (-not $env:VCToolsInstallDir) { throw "vcvars64.bat -vcvars_ver=$($tools.Folder) set up no MSVC environment" }
+  $script:vcToolset = $tools.Folder
 }
 
 # Linux and LinuxArm64: cross-compiled with Unreal's own Linux toolchain (clang + libc++, set
@@ -120,6 +222,7 @@ function Import-VcVars {
 # tools, so they run on a device as they are. The flags follow URLab's
 # Scripts/build_all_linux_cross.ps1.
 $cmakeArgs = @()
+$vcToolset = $null
 if ($Platform -eq "Win64") {
   Import-VcVars
 } else {
@@ -178,6 +281,8 @@ $lines = @(
   "RAMMP_RTPS_REF=$rammpHead",
   "FACADE_HASH=$facadeHash",
   "UNPINNED=$([int][bool]$unpinned)")
+# Which MSVC built it (Win64): for whoever reads the install; Build.cs does not check it.
+if ($vcToolset) { $lines += "MSVC_TOOLSET=$vcToolset" }
 Set-Content -Path (Join-Path $staging "INSTALLED.txt") -Value $lines -Encoding ascii
 if (Test-Path $install) { Remove-Item -Recurse -Force $install }
 Move-Item -Path $staging -Destination $install

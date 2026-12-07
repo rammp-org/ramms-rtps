@@ -242,7 +242,7 @@ The test `Ramms.Rtps.Cdr.Generated` holds every generated struct to the native t
    | Mac | macOS | `Plugins/RammsRtps/ThirdParty/build.sh` |
 
    - **All:** CMake 3.24+, Ninja (or make) and git. The scripts fetch the pinned espp and rammp-rtps sources into `ThirdParty/src`.
-   - **Windows:** Visual Studio 2022 (C++). For Linux targets, Unreal's Linux cross toolchain for UE 5.8 (`v26_clang-20.1.8-rockylinux8`, which sets `LINUX_MULTIARCH_ROOT`), as for any Linux packaging from Windows.
+   - **Windows:** Visual Studio 2022 or 2026 (C++), with the MSVC toolset Unreal builds with. `build.ps1` picks it as UnrealBuildTool does, from the engine's `Config/Windows/Windows_SDK.json` (UE 5.8: 14.50, even with a newer one installed): a library built with a newer toolset's STL does not link into the module (`LNK2019 __std_min_element_8u`). The engine is the one the `.uproject` names; pass `-EngineDir` for another, or `-VcToolsVersion` (a folder under `VC/Tools/MSVC`) to pick by hand. `INSTALLED.txt` records it as `MSVC_TOOLSET`. For Linux targets, Unreal's Linux cross toolchain for UE 5.8 (`v26_clang-20.1.8-rockylinux8`, which sets `LINUX_MULTIARCH_ROOT`), as for any Linux packaging from Windows.
    - **Linux:** `--engine` builds with Unreal's own bundled clang and libc++, the C++ runtime the module links. Without it the system compiler builds only the tools, into `install/<Platform>-tools`, which Unreal doesn't read.
    - **macOS:** Xcode 15.2 or later, as for Unreal 5.8. The library is universal (arm64 + x86_64) for macOS 14.0 and later.
    - Without an install for a platform the plugin still compiles there, but `Start` fails and says so.
