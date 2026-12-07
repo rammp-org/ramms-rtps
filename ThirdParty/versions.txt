@@ -1,10 +1,10 @@
-# The native sources ThirdParty/build.ps1 builds into ThirdParty/install/<platform>.
+# The native sources ThirdParty/build.ps1 and build.sh build into ThirdParty/install/<platform>.
 # RammsRtps.Build.cs refuses an install built from other refs (INSTALLED.txt): after
-# changing a ref here, run build.ps1 again.
+# changing a ref here, run the build script again.
 
-# espp: the host RTPS stack (RtpsParticipant) and the cdr serializer.
-# 3ce46c5f = main with esp-cpp/espp#981 (runtime domain id), the first commit to have it;
-# no release tag includes it yet (v1.5.0 does not).
+# espp: the host RTPS stack (RtpsParticipant) and the cdr serializer. A commit on espp's main
+# (esp-cpp/espp#981, the runtime domain id, is in no release tag yet).
+# .github/workflows/bump-espp.yml proposes the latest one each week, as a pull request.
 ESPP_REPOSITORY=https://github.com/esp-cpp/espp.git
 ESPP_REF=3ce46c5feb1499be40c36c856ab3e7fb52162315
 
