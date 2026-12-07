@@ -33,6 +33,7 @@ namespace
 		int32									 Key = 0; // reader or server
 		int64									 CallId = 0;
 		double									 ReceivedAt = 0.0; // FPlatformTime::Seconds, for replies
+		int32									 Binding = 0;	   // requests: the server's binding when it arrived
 		TArray<uint8>							 Bytes;
 		TSharedPtr<ramms_rtps::ServiceResponder> Responder;
 	};
@@ -43,10 +44,14 @@ namespace
 	/** Shared with the callbacks, which may outlive the endpoints (espp stops after them): closing it drops what still comes. */
 	struct FInbox
 	{
-		// Samples waiting for the next drain, at most: a flood between two frames is cut here, not in memory.
+		// Samples and requests waiting for the next drain, at most: a flood between two frames is cut here, not in
+		// memory.
 		static constexpr int32 MaxPending = 20000;
 
 		TQueue<FInbound, EQueueMode::Mpsc> Queue;
+		// Replies and abandoned calls: a queue of their own, never cut (at most one each per call sent), and drained
+		// before the samples, so a flood of samples cannot cost a call its reply.
+		TQueue<FInbound, EQueueMode::Mpsc> Completions;
 		std::atomic<int32>				   Pending{ 0 };
 		std::atomic<int32>				   Overflowed{ 0 };
 		std::atomic<bool>				   bOpen{ true };
@@ -55,6 +60,11 @@ namespace
 		{
 			if (!bOpen.load(std::memory_order_acquire))
 			{
+				return;
+			}
+			if (Item.Kind == FInbound::EKind::Reply || Item.Kind == FInbound::EKind::Abandon)
+			{
+				Completions.Enqueue(MoveTemp(Item));
 				return;
 			}
 			if (Pending.fetch_add(1, std::memory_order_relaxed) >= MaxPending)
@@ -116,6 +126,15 @@ struct FRammsRtpsEndpoints::FImpl
 		ERammsRtpsBand	Band = ERammsRtpsBand::Normal;
 		FRequestHandler Handler;	 // empty: unbound, its requests go unanswered
 		int32			Binding = 0; // the id AddServiceServer returned for the current binding, 0 when unbound
+		// Binding, for the native callback to stamp each request with as it arrives: a request is answered only by the
+		// binding it arrived under, never by one that replaced it before the drain.
+		TSharedRef<std::atomic<int32>, ESPMode::ThreadSafe> LiveBinding = MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(0);
+
+		void SetBinding(int32 Id)
+		{
+			Binding = Id;
+			LiveBinding->store(Id, std::memory_order_release);
+		}
 	};
 	TMap<int32, FServer> Servers;	 // by key (what its native callback reports)
 	TMap<FString, int32> ServerKeys; // service -> key
@@ -320,15 +339,17 @@ int32 FRammsRtpsEndpoints::AddServiceServer(const FString& Service, const FStrin
 		}
 		// Unbound (its component's play ended, a level left): bind it again.
 		Server.Handler = MoveTemp(Handler);
-		Server.Binding = Impl->NextKey++;
+		Server.SetBinding(Impl->NextKey++);
 		return Server.Binding;
 	}
-	const int32								Key = Impl->NextKey++;
-	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = Impl->Inbox;
-	auto									OnRequest = [Inbox, Key](const uint8_t* Data, std::size_t Size, ramms_rtps::ServiceResponder Responder) {
+	const int32											Key = Impl->NextKey++;
+	TSharedRef<FInbox, ESPMode::ThreadSafe>				Inbox = Impl->Inbox;
+	TSharedRef<std::atomic<int32>, ESPMode::ThreadSafe> LiveBinding = MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(0);
+	auto												OnRequest = [Inbox, Key, LiveBinding](const uint8_t* Data, std::size_t Size, ramms_rtps::ServiceResponder Responder) {
 		   FInbound Item;
 		   Item.Kind = FInbound::EKind::Request;
 		   Item.Key = Key;
+		   Item.Binding = LiveBinding->load(std::memory_order_acquire);
 		   Item.Bytes.Append(Data, static_cast<int32>(Size));
 		   Item.Responder = MakeShared<ramms_rtps::ServiceResponder>(std::move(Responder));
 		   Inbox->Push(MoveTemp(Item));
@@ -345,7 +366,8 @@ int32 FRammsRtpsEndpoints::AddServiceServer(const FString& Service, const FStrin
 	Server.TypeName = TypeName;
 	Server.Band = Band;
 	Server.Handler = MoveTemp(Handler);
-	Server.Binding = Key;
+	Server.LiveBinding = LiveBinding;
+	Server.SetBinding(Key);
 	Impl->ServerKeys.Add(Service, Key);
 	return Key;
 }
@@ -362,7 +384,7 @@ void FRammsRtpsEndpoints::RemoveServiceServer(int32 Id)
 		{
 			// The engine's server stays until play ends: its requests go unanswered until something binds it again.
 			Server.Value.Handler = nullptr;
-			Server.Value.Binding = 0;
+			Server.Value.SetBinding(0);
 		}
 	}
 	// Requests the binding held and did not answer: nobody can answer them now.
@@ -427,7 +449,29 @@ void FRammsRtpsEndpoints::Drain()
 {
 	FImpl&									I = *Impl;
 	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = I.Inbox;
-	const double							NowSeconds = FPlatformTime::Seconds();
+
+	// Replies and abandoned calls, all of them: on time is when a reply arrived, not when the game thread got to it, so
+	// one after the deadline fails its call, and one before it succeeds even after a stall.
+	auto DrainCompletions = [&I, &Inbox]() {
+		FInbound Done;
+		while (Inbox->Completions.Dequeue(Done))
+		{
+			const FImpl::FCall* Call = I.Calls.Find(Done.CallId);
+			if (Done.Kind == FInbound::EKind::Abandon)
+			{
+				I.Finish(Done.CallId, false, {}, TEXT("the request was given up on (no reply in time)"));
+			}
+			else if (Call && Done.ReceivedAt >= Call->Deadline)
+			{
+				I.Finish(Done.CallId, false, {}, FString::Printf(TEXT("the reply from %s came after %.1f s"), *Call->Service, Call->TimeoutSeconds));
+			}
+			else
+			{
+				I.Finish(Done.CallId, true, Done.Bytes, FString());
+			}
+		}
+	};
+	DrainCompletions();
 
 	// Samples are grouped per reader, so each subscription sees this frame's in order and its limit applies to them.
 	// At most MaxDrainPerCall items a call: a flood cannot hold the game thread, and what is left waits a frame.
@@ -445,8 +489,10 @@ void FRammsRtpsEndpoints::Drain()
 				break;
 			case FInbound::EKind::Request:
 			{
+				// Only the binding it arrived under answers it: one that ended before this drain took its requests
+				// with it, and its replacement does not answer them.
 				const FImpl::FServer* Server = I.Servers.Find(Item.Key);
-				if (Server && Server->Handler)
+				if (Server && Server->Handler && Item.Binding != 0 && Item.Binding == Server->Binding)
 				{
 					// Unique across every endpoints instance (every play): a responder kept from an earlier play
 					// cannot answer this one's request.
@@ -460,28 +506,13 @@ void FRammsRtpsEndpoints::Drain()
 				break;
 			}
 			case FInbound::EKind::Reply:
-			{
-				// On time is when it arrived, not when the game thread got to it: a reply after the deadline fails the
-				// call, and one before it succeeds even after a stall.
-				const FImpl::FCall* Call = I.Calls.Find(Item.CallId);
-				if (Call && Item.ReceivedAt >= Call->Deadline)
-				{
-					I.Finish(Item.CallId, false, {}, FString::Printf(TEXT("the reply from %s came after %.1f s"), *Call->Service, Call->TimeoutSeconds));
-				}
-				else
-				{
-					I.Finish(Item.CallId, true, Item.Bytes, FString());
-				}
-				break;
-			}
 			case FInbound::EKind::Abandon:
-				I.Finish(Item.CallId, false, {}, TEXT("the request was given up on (no reply in time)"));
-				break;
+				break; // in Completions
 		}
 	}
 	if (const int32 Overflowed = Inbox->Overflowed.exchange(0); Overflowed > 0)
 	{
-		UE_LOG(LogRammsRtps, Warning, TEXT("RTPS: %d samples dropped: more than %d arrived between two frames"), Overflowed, FInbox::MaxPending);
+		UE_LOG(LogRammsRtps, Warning, TEXT("RTPS: %d samples or requests dropped: more than %d arrived between two frames"), Overflowed, FInbox::MaxPending);
 	}
 
 	for (TPair<int32, TArray<TArray<uint8>>>& Arrived : Samples)
@@ -525,7 +556,10 @@ void FRammsRtpsEndpoints::Drain()
 	}
 
 	// Calls: send once a server is matched, and only before the deadline (a request sent late could still act at the
-	// server after its caller was told it failed); time out the rest.
+	// server after its caller was told it failed); time out the rest. The handlers above may have taken a while, so the
+	// clock is read now: replies that came meanwhile are taken first, and each send checks it again.
+	const double TimeoutNow = FPlatformTime::Seconds();
+	DrainCompletions();
 	TArray<int64> CallIds;
 	I.Calls.GetKeys(CallIds);
 	for (const int64 Id : CallIds)
@@ -535,7 +569,8 @@ void FRammsRtpsEndpoints::Drain()
 		{
 			continue;
 		}
-		if (!Call->bSent && NowSeconds < Call->Deadline && Call->Client && Call->Client->server_count() > 0)
+		const bool bServed = Call->Client && Call->Client->server_count() > 0;
+		if (!Call->bSent && bServed && FPlatformTime::Seconds() < Call->Deadline)
 		{
 			auto OnReply = [Inbox, Id](const uint8_t* Data, std::size_t Size) {
 				FInbound Reply;
@@ -556,9 +591,10 @@ void FRammsRtpsEndpoints::Drain()
 				Call->bSent = true;
 			}
 		}
-		if (NowSeconds >= Call->Deadline)
+		if (TimeoutNow >= Call->Deadline || (!Call->bSent && FPlatformTime::Seconds() >= Call->Deadline))
 		{
 			const FString Why = Call->bSent ? FString::Printf(TEXT("no reply from %s within %.1f s"), *Call->Service, Call->TimeoutSeconds)
+				: bServed					? FString::Printf(TEXT("the request to %s could not be sent within %.1f s"), *Call->Service, Call->TimeoutSeconds)
 											: FString::Printf(TEXT("no server for %s within %.1f s"), *Call->Service, Call->TimeoutSeconds);
 			I.Finish(Id, false, {}, Why);
 		}
