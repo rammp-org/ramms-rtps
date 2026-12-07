@@ -24,6 +24,8 @@ bool URammsRtpsBinding::Answer_Implementation(const FInstancedStruct& Request, F
 	return false;
 }
 
+void URammsRtpsBinding::Resumed_Implementation() {}
+
 URammsRtpsInterfaceComponent* URammsRtpsBinding::GetInterface() const
 {
 	return Cast<URammsRtpsInterfaceComponent>(GetOuter());
@@ -46,12 +48,12 @@ URammsRtpsInterfaceProfile* URammsRtpsInterfaceProfile::GetBuiltInBaseProfile()
 	if (!Profile.IsValid())
 	{
 		URammsRtpsInterfaceProfile* Made = NewObject<URammsRtpsInterfaceProfile>(GetTransientPackage(), TEXT("RammsRtpsBuiltInBaseProfile"), RF_Transient);
-		auto Add = [Made](UScriptStruct* Type, TSubclassOf<URammsRtpsBinding> Binding) {
-			FRammsRtpsProfileEndpoint& Endpoint = Made->Endpoints.AddDefaulted_GetRef();
-			Endpoint.Kind = ERammsRtpsEndpointKind::Publish;
-			Endpoint.MessageType = Type; // the topic: the type's default (rt/base/odom, rt/tf, rt/base/imu)
-			Endpoint.RateHz = 50.0f;	 // the real MIB's
-			Endpoint.Binding = NewObject<URammsRtpsBinding>(Made, Binding);
+		auto						Add = [Made](UScriptStruct* Type, TSubclassOf<URammsRtpsBinding> Binding) {
+			   FRammsRtpsProfileEndpoint& Endpoint = Made->Endpoints.AddDefaulted_GetRef();
+			   Endpoint.Kind = ERammsRtpsEndpointKind::Publish;
+			   Endpoint.MessageType = Type; // the topic: the type's default (rt/base/odom, rt/tf, rt/base/imu)
+			   Endpoint.RateHz = 50.0f;		// the real MIB's
+			   Endpoint.Binding = NewObject<URammsRtpsBinding>(Made, Binding);
 		};
 		Add(FRammpOdometry::StaticStruct(), URammsRtpsOdometryBinding::StaticClass());
 		Add(FRammpTFMessage::StaticStruct(), URammsRtpsBaseTfBinding::StaticClass());

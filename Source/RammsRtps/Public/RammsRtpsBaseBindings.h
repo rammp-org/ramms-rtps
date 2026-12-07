@@ -53,8 +53,12 @@ class RAMMSRTPS_API URammsRtpsOdometryBinding : public URammsRtpsBaseBodyBinding
 protected:
 	virtual bool Bind_Implementation(AActor* Robot, FString& Why) override;
 	virtual bool Fill_Implementation(FInstancedStruct& Message) override;
+	virtual void Resumed_Implementation() override;
 
 private:
+	/** No pose to difference against, and no twist: the next sample says zero. */
+	void Restart();
+
 	bool	   bHavePrevious = false;
 	FTransform PreviousPose = FTransform::Identity;
 	double	   PreviousTime = 0.0;

@@ -53,10 +53,12 @@ FString URammsRtpsInterfaceComponent::ApplyNamespace(const FString& Topic) const
 void URammsRtpsInterfaceComponent::BeginPlay()
 {
 	Super::BeginPlay();
+	++PlayGeneration;
 	Status.Reset();
 	Running.Reset();
 	Bindings.Reset();
 	OdomOrigins.Reset();
+	bPlaying = false;
 	if (!RammsRtps::EndpointsOf(this))
 	{
 		return; // RTPS off
@@ -69,6 +71,7 @@ void URammsRtpsInterfaceComponent::BeginPlay()
 			Start(Spec);
 		}
 	}
+	UpdatePlaying();
 	UE_LOG(LogRammsRtps, Log, TEXT("%s: RTPS interface %s:\n  %s"), *GetNameSafe(GetOwner()), Profile ? *Profile->GetName() : TEXT("(built-in RAMMP base)"),
 		*FString::Join(Status, TEXT("\n  ")));
 }
@@ -103,8 +106,9 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 	R.Kind = Spec.Kind;
 	R.MessageType = Spec.MessageType;
 	R.CdrVersion = Spec.CdrVersion;
+	R.Band = Spec.Band;
 	R.Period = Spec.RateHz > 0.0f ? 1.0 / Spec.RateHz : 0.0;
-	FString TypeName = Spec.TypeName.TrimStartAndEnd();
+	R.TypeName = Spec.TypeName.TrimStartAndEnd();
 	if (Spec.Kind == ERammsRtpsEndpointKind::ServiceServer)
 	{
 		// A registered request type brings its service name, type name and response type.
@@ -113,19 +117,24 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 		UScriptStruct* KnownResponse = nullptr;
 		FRammsRtpsServiceTypes::Find(Spec.MessageType, KnownService, KnownType, KnownResponse);
 		R.Topic = ApplyNamespace(Spec.Topic.TrimStartAndEnd().IsEmpty() ? KnownService : Spec.Topic.TrimStartAndEnd());
-		TypeName = TypeName.IsEmpty() ? KnownType : TypeName;
+		R.TypeName = R.TypeName.IsEmpty() ? KnownType : R.TypeName;
 		R.ResponseType = Spec.ResponseType ? Spec.ResponseType.Get() : KnownResponse;
-		if (R.Topic.IsEmpty() || TypeName.IsEmpty() || !R.ResponseType)
+		if (R.Topic.IsEmpty() || R.TypeName.IsEmpty() || !R.ResponseType)
 		{
 			Off(TEXT("a service needs its name, type name and response type (or a registered request type)"));
+			return;
+		}
+		if (!FRammsRtpsCdr::CanEncode(R.ResponseType, &Error))
+		{
+			Off(FString::Printf(TEXT("its response: %s"), *Error));
 			return;
 		}
 	}
 	else
 	{
 		R.Topic = RammsRtps::DdsTopic(ApplyNamespace(Spec.Topic.TrimStartAndEnd().IsEmpty() ? FRammsRtpsMessageTypes::GetDefaultTopic(Spec.MessageType) : Spec.Topic));
-		TypeName = RammsRtps::ResolveTypeName(TypeName, Spec.MessageType, R.Topic);
-		if (R.Topic.IsEmpty() || TypeName.IsEmpty())
+		R.TypeName = RammsRtps::ResolveTypeName(R.TypeName, Spec.MessageType, R.Topic);
+		if (R.Topic.IsEmpty() || R.TypeName.IsEmpty())
 		{
 			Off(TEXT("no topic or type name (and the message type has no registered ones)"));
 			return;
@@ -150,46 +159,118 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 	switch (Spec.Kind)
 	{
 		case ERammsRtpsEndpointKind::Publish:
-			if (!Endpoints->AddWriter(R.Topic, TypeName, Qos, Error))
+			if (!Endpoints->AddWriter(R.Topic, R.TypeName, Qos, Error))
 			{
 				Off(Error);
 				return;
 			}
-			Status.Add(FString::Printf(TEXT("%s: publishing %s at %s (%s)"), *R.Topic, *Spec.MessageType->GetName(),
+			R.StatusIndex = Status.Add(FString::Printf(TEXT("%s: publishing %s at %s (%s)"), *R.Topic, *Spec.MessageType->GetName(),
 				Spec.RateHz > 0.0f ? *FString::Printf(TEXT("%.0f Hz"), Spec.RateHz) : TEXT("every frame"), *Binding->GetClass()->GetName()));
 			break;
 		case ERammsRtpsEndpointKind::Subscribe:
-			R.SubscriptionId = Endpoints->Subscribe(R.Topic, TypeName, Qos, Spec.Delivery, 16, [Weak, Index](TConstArrayView<uint8> Bytes) {
-					if (URammsRtpsInterfaceComponent* Self = Weak.Get())
-					{
-						Self->OnSample(Index, Bytes);
-					} }, Error);
+		{
+			auto OnBytes = [Weak, Index](TConstArrayView<uint8> Bytes) {
+				if (URammsRtpsInterfaceComponent* Self = Weak.Get())
+				{
+					Self->OnSample(Index, Bytes);
+				}
+			};
+			R.SubscriptionId = Endpoints->Subscribe(R.Topic, R.TypeName, Qos, Spec.Delivery, 16, MoveTemp(OnBytes), Error);
 			if (R.SubscriptionId == 0)
 			{
 				Off(Error);
 				return;
 			}
-			Status.Add(FString::Printf(TEXT("%s: subscribed (%s, %s)"), *R.Topic, *Spec.MessageType->GetName(), *Binding->GetClass()->GetName()));
+			R.StatusIndex = Status.Add(FString::Printf(TEXT("%s: subscribed (%s, %s)"), *R.Topic, *Spec.MessageType->GetName(), *Binding->GetClass()->GetName()));
 			break;
+		}
 		case ERammsRtpsEndpointKind::ServiceServer:
-			R.ServerId = Endpoints->AddServiceServer(R.Topic, TypeName, Spec.Band, [Weak, Index](TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder) {
-					if (URammsRtpsInterfaceComponent* Self = Weak.Get())
-					{
-						Self->OnRequest(Index, Bytes, Responder);
-					} }, Error);
-			if (R.ServerId == 0)
-			{
-				Off(Error);
-				return;
-			}
-			Status.Add(FString::Printf(TEXT("%s: serving (%s -> %s, %s)"), *R.Topic, *Spec.MessageType->GetName(), *R.ResponseType->GetName(), *Binding->GetClass()->GetName()));
+			// Served while this robot plays the robot (UpdatePlaying), so a robot not played leaves the service to the
+			// one that is.
+			R.StatusIndex = Status.Add(FString::Printf(TEXT("%s: serves (%s -> %s, %s) while this robot plays the robot"), *R.Topic, *Spec.MessageType->GetName(),
+				*R.ResponseType->GetName(), *Binding->GetClass()->GetName()));
 			break;
 	}
 	Running.Add(R);
 }
 
+URammsRtpsBinding* URammsRtpsInterfaceComponent::BindingOf(const FRunning& R) const
+{
+	return Bindings.IsValidIndex(R.BindingIndex) ? Bindings[R.BindingIndex].Get() : nullptr;
+}
+
+void URammsRtpsInterfaceComponent::UpdatePlaying()
+{
+	const bool bNow = IsPlayingRobot();
+	if (bNow == bPlaying)
+	{
+		return;
+	}
+	bPlaying = bNow;
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	if (!bNow)
+	{
+		for (FRunning& R : Running)
+		{
+			if (R.ServerId != 0)
+			{
+				if (Endpoints)
+				{
+					Endpoints->RemoveServiceServer(R.ServerId);
+				}
+				R.ServerId = 0;
+				Status[R.StatusIndex] = FString::Printf(TEXT("%s: not serving: this robot does not play the robot now"), *R.Topic);
+			}
+		}
+		return;
+	}
+	const uint32 Generation = PlayGeneration;
+	for (int32 Index = 0; Index < Running.Num(); ++Index)
+	{
+		if (Running[Index].Kind == ERammsRtpsEndpointKind::ServiceServer)
+		{
+			BindServer(Index);
+		}
+	}
+	for (int32 Index = 0; Index < Bindings.Num(); ++Index)
+	{
+		if (URammsRtpsBinding* Binding = Bindings[Index].Get())
+		{
+			Binding->Resumed();
+			if (Generation != PlayGeneration)
+			{
+				return; // the event ended this component's play
+			}
+		}
+	}
+}
+
+void URammsRtpsInterfaceComponent::BindServer(int32 RunningIndex)
+{
+	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
+	FRunning&			 R = Running[RunningIndex];
+	if (!Endpoints || R.ServerId != 0)
+	{
+		return;
+	}
+	TWeakObjectPtr<URammsRtpsInterfaceComponent> Weak(this);
+	auto										 OnBytes = [Weak, RunningIndex](TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder) {
+		if (URammsRtpsInterfaceComponent* Self = Weak.Get())
+		{
+			Self->OnRequest(RunningIndex, Bytes, Responder);
+		}
+	};
+	FString Error;
+	R.ServerId = Endpoints->AddServiceServer(R.Topic, R.TypeName, R.Band, MoveTemp(OnBytes), Error);
+	const URammsRtpsBinding* Binding = BindingOf(R);
+	Status[R.StatusIndex] = R.ServerId != 0
+		? FString::Printf(TEXT("%s: serving (%s -> %s, %s)"), *R.Topic, *R.MessageType->GetName(), *R.ResponseType->GetName(), Binding ? *Binding->GetClass()->GetName() : TEXT("?"))
+		: FString::Printf(TEXT("%s: off: %s"), *R.Topic, *Error);
+}
+
 void URammsRtpsInterfaceComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	++PlayGeneration;
 	if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
 	{
 		for (const FRunning& R : Running)
@@ -206,39 +287,67 @@ void URammsRtpsInterfaceComponent::EndPlay(const EEndPlayReason::Type EndPlayRea
 	}
 	Running.Reset();
 	Bindings.Reset();
+	bPlaying = false;
 	Super::EndPlay(EndPlayReason);
+}
+
+bool URammsRtpsInterfaceComponent::CheckType(FRunning& R, const FInstancedStruct& Message, const UScriptStruct* Expected, const TCHAR* What)
+{
+	const UScriptStruct* Got = Message.GetScriptStruct();
+	if (Got && Expected && Message.GetMemory() && (Got == Expected || Got->IsChildOf(Expected)))
+	{
+		return true;
+	}
+	if (!R.bWarnedType)
+	{
+		R.bWarnedType = true;
+		UE_LOG(LogRammsRtps, Warning, TEXT("%s: %s on %s: the binding left a %s, not a %s: not sent"), *GetNameSafe(GetOwner()), What, *R.Topic,
+			Got ? *Got->GetName() : TEXT("(nothing)"), Expected ? *Expected->GetName() : TEXT("?"));
+	}
+	return false;
 }
 
 void URammsRtpsInterfaceComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	const uint32 Generation = PlayGeneration;
+	UpdatePlaying();
 	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
-	if (!Endpoints || Running.Num() == 0 || !IsPlayingRobot())
+	if (Generation != PlayGeneration || !Endpoints || !bPlaying)
 	{
 		return;
 	}
 	const double Now = GetWorld()->GetTimeSeconds();
-	for (FRunning& R : Running)
+	// By index, and checked after each event: a binding's Fill may end this component's play (destroy its robot).
+	for (int32 Index = 0; Index < Running.Num(); ++Index)
 	{
-		if (R.Kind != ERammsRtpsEndpointKind::Publish || Now < R.NextTime)
+		FRunning& Due = Running[Index];
+		if (Due.Kind != ERammsRtpsEndpointKind::Publish || Now < Due.NextTime)
 		{
 			continue;
 		}
-		R.NextTime = RammsRtps::NextSlot(R.NextTime, R.Period, Now);
-		URammsRtpsBinding* Binding = Bindings.IsValidIndex(R.BindingIndex) ? Bindings[R.BindingIndex].Get() : nullptr;
+		Due.NextTime = RammsRtps::NextSlot(Due.NextTime, Due.Period, Now);
+		URammsRtpsBinding* Binding = BindingOf(Due);
 		if (!Binding)
 		{
 			continue;
 		}
+		UScriptStruct*	 MessageType = Due.MessageType;
 		FInstancedStruct Message;
-		Message.InitializeAs(R.MessageType);
-		if (!Binding->Fill(Message))
+		Message.InitializeAs(MessageType);
+		const bool bFilled = Binding->Fill(Message);
+		if (Generation != PlayGeneration)
+		{
+			return;
+		}
+		FRunning& R = Running[Index]; // the array is the same (same play), but found again after the event
+		if (!bFilled || !CheckType(R, Message, MessageType, TEXT("Fill")))
 		{
 			continue;
 		}
 		TArray<uint8> Bytes;
 		FString		  Error;
-		if (FRammsRtpsCdr::Encode(R.MessageType, Message.GetMemory(), R.CdrVersion, Bytes, &Error) && Endpoints->Publish(R.Topic, Bytes))
+		if (FRammsRtpsCdr::Encode(MessageType, Message.GetMemory(), R.CdrVersion, Bytes, &Error) && Endpoints->Publish(R.Topic, Bytes))
 		{
 			++Published;
 		}
@@ -247,18 +356,20 @@ void URammsRtpsInterfaceComponent::TickComponent(float DeltaTime, ELevelTick Tic
 
 void URammsRtpsInterfaceComponent::OnSample(int32 RunningIndex, TConstArrayView<uint8> Bytes)
 {
-	if (!Running.IsValidIndex(RunningIndex) || !IsPlayingRobot())
+	const uint32 Generation = PlayGeneration;
+	UpdatePlaying(); // a robot just possessed resumes its bindings before it acts on a sample
+	if (Generation != PlayGeneration || !bPlaying || !Running.IsValidIndex(RunningIndex))
 	{
 		return; // not the robot that plays the robot now: it does not act on commands
 	}
 	const FRunning&	   R = Running[RunningIndex];
-	URammsRtpsBinding* Binding = Bindings.IsValidIndex(R.BindingIndex) ? Bindings[R.BindingIndex].Get() : nullptr;
+	URammsRtpsBinding* Binding = BindingOf(R);
 	FInstancedStruct   Message;
 	Message.InitializeAs(R.MessageType);
 	if (Binding && FRammsRtpsCdr::Decode(R.MessageType, Message.GetMutableMemory(), Bytes))
 	{
 		++Received;
-		Binding->Consume(Message);
+		Binding->Consume(Message); // last: R is not touched after it
 	}
 }
 
@@ -269,21 +380,34 @@ void URammsRtpsInterfaceComponent::OnRequest(int32 RunningIndex, TConstArrayView
 	{
 		return;
 	}
-	const FRunning*	   R = Running.IsValidIndex(RunningIndex) ? &Running[RunningIndex] : nullptr;
-	URammsRtpsBinding* Binding = R && Bindings.IsValidIndex(R->BindingIndex) ? Bindings[R->BindingIndex].Get() : nullptr;
-	FInstancedStruct   Request;
-	FInstancedStruct   Response;
-	TArray<uint8>	   Reply;
-	if (R && Binding && IsPlayingRobot())
+	const uint32 Before = PlayGeneration;
+	UpdatePlaying();
+	if (Before == PlayGeneration && bPlaying && Running.IsValidIndex(RunningIndex))
 	{
-		Request.InitializeAs(R->MessageType);
-		Response.InitializeAs(R->ResponseType);
-		if (FRammsRtpsCdr::Decode(R->MessageType, Request.GetMutableMemory(), Bytes) && Binding->Answer(Request, Response)
-			&& FRammsRtpsCdr::Encode(R->ResponseType, Response.GetMemory(), R->CdrVersion, Reply))
+		// Copied: Answer may end this component's play (destroy its robot), and Running with it.
+		const FRunning	   R = Running[RunningIndex];
+		URammsRtpsBinding* Binding = BindingOf(R);
+		const uint32	   Generation = PlayGeneration;
+		FInstancedStruct   Request;
+		FInstancedStruct   Response;
+		TArray<uint8>	   Reply;
+		Request.InitializeAs(R.MessageType);
+		Response.InitializeAs(R.ResponseType);
+		if (Binding && FRammsRtpsCdr::Decode(R.MessageType, Request.GetMutableMemory(), Bytes))
 		{
-			Endpoints->Respond(Responder, Reply);
-			++Answered;
-			return;
+			const bool bAnswered = Binding->Answer(Request, Response);
+			if (Generation != PlayGeneration)
+			{
+				Endpoints->Discard(Responder); // its server went with its play; the responder already did, too
+				return;
+			}
+			if (bAnswered && CheckType(Running[RunningIndex], Response, R.ResponseType, TEXT("Answer"))
+				&& FRammsRtpsCdr::Encode(R.ResponseType, Response.GetMemory(), R.CdrVersion, Reply))
+			{
+				Endpoints->Respond(Responder, Reply);
+				++Answered;
+				return;
+			}
 		}
 	}
 	Endpoints->Discard(Responder); // unanswered: the caller times out

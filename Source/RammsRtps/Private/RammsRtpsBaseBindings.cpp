@@ -75,8 +75,20 @@ double URammsRtpsBaseBodyBinding::PoseTime() const
 
 bool URammsRtpsOdometryBinding::Bind_Implementation(AActor* Robot, FString& Why)
 {
-	bHavePrevious = false;
+	Restart();
 	return ExpectMessageType(FRammpOdometry::StaticStruct(), Why) && Super::Bind_Implementation(Robot, Why);
+}
+
+void URammsRtpsOdometryBinding::Resumed_Implementation()
+{
+	Restart(); // no twist differenced across the pause, and none from before it
+}
+
+void URammsRtpsOdometryBinding::Restart()
+{
+	bHavePrevious = false;
+	LinearBody = FVector::ZeroVector;
+	AngularBody = FVector::ZeroVector;
 }
 
 bool URammsRtpsOdometryBinding::Fill_Implementation(FInstancedStruct& Message)
@@ -90,13 +102,11 @@ bool URammsRtpsOdometryBinding::Fill_Implementation(FInstancedStruct& Message)
 	}
 	const FTransform Pose = Base->GetComponentTransform();
 	const double	 Time = PoseTime();
-	// A gap (the robot paused while not possessed, a hitch) starts the differencing again rather than averaging across
-	// it, and drops the twist from before it: the first odometry after it says zero.
-	if (bHavePrevious && Time - PreviousTime > 0.5)
+	// A pause (not possessed) restarts the differencing through Resumed; a slow rate or a hitch is differenced across, as
+	// the average over the interval. A clock that went back (the physics was reset) restarts it.
+	if (bHavePrevious && Time < PreviousTime)
 	{
-		bHavePrevious = false;
-		LinearBody = FVector::ZeroVector;
-		AngularBody = FVector::ZeroVector;
+		Restart();
 	}
 	if (bHavePrevious && Time > PreviousTime)
 	{

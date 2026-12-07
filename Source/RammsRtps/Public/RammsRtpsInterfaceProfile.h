@@ -51,6 +51,11 @@ public:
 	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
 	bool Answer(const FInstancedStruct& Request, UPARAM(ref) FInstancedStruct& Response);
 
+	/** The robot plays the robot again after a pause (see the interface's Only While Possessed), and once when play
+	 *  begins: drop state from before it (a pose to difference against). */
+	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
+	void Resumed();
+
 	/** The endpoint's message type (the request type, for a service). Set before Bind. */
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "RTPS")
 	TObjectPtr<UScriptStruct> MessageType;

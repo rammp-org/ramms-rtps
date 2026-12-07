@@ -69,24 +69,39 @@ private:
 	{
 		ERammsRtpsEndpointKind Kind = ERammsRtpsEndpointKind::Publish;
 		FString				   Topic;
+		FString				   TypeName;
+		ERammsRtpsBand		   Band = ERammsRtpsBand::Normal;
 		UScriptStruct*		   MessageType = nullptr;
 		UScriptStruct*		   ResponseType = nullptr;
 		ERammsRtpsCdrVersion   CdrVersion = ERammsRtpsCdrVersion::Xcdr1;
 		double				   Period = 0.0;
 		double				   NextTime = 0.0;
 		int32				   BindingIndex = INDEX_NONE;
+		int32				   StatusIndex = INDEX_NONE;
 		int32				   SubscriptionId = 0;
-		int32				   ServerId = 0;
+		int32				   ServerId = 0; // bound only while this robot plays the robot
+		bool				   bWarnedType = false;
 	};
 
 	void Start(const FRammsRtpsProfileEndpoint& Spec);
-	void OnSample(int32 RunningIndex, TConstArrayView<uint8> Bytes);
-	void OnRequest(int32 RunningIndex, TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder);
+	/** Follow IsPlayingRobot: on becoming the robot, bindings resume and services are bound; on stopping, services
+	 *  are let go (another robot can then serve them). */
+	void			   UpdatePlaying();
+	void			   BindServer(int32 RunningIndex);
+	void			   OnSample(int32 RunningIndex, TConstArrayView<uint8> Bytes);
+	void			   OnRequest(int32 RunningIndex, TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder);
+	URammsRtpsBinding* BindingOf(const FRunning& R) const;
+	/** Whether a binding's event left Message a struct of Expected (it may replace the instance); warns once if not. */
+	bool CheckType(FRunning& R, const FInstancedStruct& Message, const UScriptStruct* Expected, const TCHAR* What);
 
 	/** The bindings, copied from the profile per robot (kept here for the garbage collector). */
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<URammsRtpsBinding>> Bindings;
 
-	TArray<FRunning>								 Running;
+	TArray<FRunning>										Running;
 	TMap<TWeakObjectPtr<const USceneComponent>, FTransform> OdomOrigins;
+	bool													bPlaying = false;
+	/** Changes when play begins or ends: a binding's event may end this component's play (destroy its robot), and
+	 *  whoever called it must then stop touching Running. */
+	uint32 PlayGeneration = 0;
 };
