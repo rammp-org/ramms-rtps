@@ -56,12 +56,18 @@ public:
 	/** Give back a claim whose writer the participant refused, so a later attempt adds it again. */
 	void ReleaseWriter(const FString& Topic);
 
+	/** A -RammsRtpsDomain= value: a whole decimal integer, optionally signed ("46", " 7 ", "-1"), else false. Strict, as
+	 *  a lenient parse turns a typo ("4x6", "abc") into 4 or 0, and 0 is the real robots' domain. Range is checked
+	 *  when the participant starts. */
+	static bool ParseDomainId(const FString& Text, int32& Out);
+
 private:
 	/** The settings, with the command line's overrides applied. */
 	struct FResolved
 	{
 		bool					   bEnabled = false;
 		int32					   DomainId = 46;
+		FString					   DomainError; // a -RammsRtpsDomain= that is not a domain id: not started
 		FString					   InterfaceAddress;
 		FString					   InterfaceNetmask;
 		ERammsRtpsDomainZeroPolicy DomainZeroPolicy = ERammsRtpsDomainZeroPolicy::Warn;

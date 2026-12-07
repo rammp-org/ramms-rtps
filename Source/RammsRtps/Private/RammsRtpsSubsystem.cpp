@@ -56,7 +56,11 @@ URammsRtpsSubsystem::FResolved URammsRtpsSubsystem::Resolve()
 	{
 		Config.bEnabled = false;
 	}
-	FParse::Value(CommandLine, TEXT("RammsRtpsDomain="), Config.DomainId);
+	FString DomainText;
+	if (FParse::Value(CommandLine, TEXT("RammsRtpsDomain="), DomainText) && !ParseDomainId(DomainText, Config.DomainId))
+	{
+		Config.DomainError = FString::Printf(TEXT("-RammsRtpsDomain=%s is not a domain id"), *DomainText);
+	}
 	FParse::Value(CommandLine, TEXT("RammsRtpsInterface="), Config.InterfaceAddress);
 	FString Policy;
 	if (FParse::Value(CommandLine, TEXT("RammsRtpsDomainZero="), Policy)
@@ -66,6 +70,26 @@ URammsRtpsSubsystem::FResolved URammsRtpsSubsystem::Resolve()
 			*UEnum::GetValueAsString(Config.DomainZeroPolicy));
 	}
 	return Config;
+}
+
+bool URammsRtpsSubsystem::ParseDomainId(const FString& Text, int32& Out)
+{
+	const FString Trimmed = Text.TrimStartAndEnd();
+	const int32	  Start = (Trimmed.StartsWith(TEXT("-")) || Trimmed.StartsWith(TEXT("+"))) ? 1 : 0;
+	const int32	  Digits = Trimmed.Len() - Start;
+	if (Digits < 1 || Digits > 9) // 9 digits fit an int32; any of them is out of range anyway
+	{
+		return false;
+	}
+	for (int32 Index = Start; Index < Trimmed.Len(); ++Index)
+	{
+		if (!FChar::IsDigit(Trimmed[Index]))
+		{
+			return false;
+		}
+	}
+	Out = FCString::Atoi(*Trimmed);
+	return true;
 }
 
 void URammsRtpsSubsystem::Initialize(FSubsystemCollectionBase& Collection)
@@ -90,6 +114,13 @@ void URammsRtpsSubsystem::Start(const FResolved& Config)
 {
 #if RAMMS_RTPS_WITH_NATIVE
 	const int32 MaxDomain = ramms_rtps::Participant::max_domain_id();
+	if (!Config.DomainError.IsEmpty())
+	{
+		// Not the setting's domain either: a mistyped override is not what was asked for.
+		StatusText = FString::Printf(TEXT("RTPS: not started: %s (0..%d)"), *Config.DomainError, MaxDomain);
+		UE_LOG(LogRammsRtps, Error, TEXT("%s"), *StatusText);
+		return;
+	}
 	if (Config.DomainId < 0 || Config.DomainId > MaxDomain)
 	{
 		StatusText = FString::Printf(TEXT("RTPS: not started: domain %d is outside 0..%d"), Config.DomainId, MaxDomain);
