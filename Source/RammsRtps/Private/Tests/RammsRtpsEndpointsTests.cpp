@@ -570,6 +570,85 @@ bool FRammsRtpsEndpointsStale::RunTest(const FString& Parameters)
 	return bOk;
 }
 
+// Close (the first step of stopping the participant): a drain under way stops after the handler that closed the
+// endpoints (one that called Stop), and a closed endpoints' drain hands out nothing more.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRammsRtpsEndpointsClose, "Ramms.Rtps.Endpoints.Close", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRammsRtpsEndpointsClose::RunTest(const FString& Parameters)
+{
+	using namespace RammsRtpsEndpointsTest;
+
+	ramms_rtps::ParticipantConfig SimConfig;
+	SimConfig.domain_id = Domain;
+	ramms_rtps::ParticipantConfig PeerConfig;
+	PeerConfig.domain_id = Domain;
+	ramms_rtps::Participant Sim(SimConfig);
+	ramms_rtps::Participant Peer(PeerConfig);
+	if (!Sim.start() || !Peer.start())
+	{
+		AddError(TEXT("the participants did not start (no usable network interface?)"));
+		return false;
+	}
+
+	bool bOk = true;
+	{
+		FRammsRtpsEndpoints Endpoints(Sim);
+		FString				Error;
+		FRammsRtpsQos		Qos;
+		TestTrue(TEXT("peer adds an Odometry writer"), Peer.add_writer(rammp::kBaseOdom));
+		int32		Handled = 0;
+		bool		bCloseOnSample = false;
+		const int32 Sub = Endpoints.Subscribe(
+			TEXT("rt/base/odom"), UTF8_TO_TCHAR(rammp::kBaseOdom.type), Qos, ERammsRtpsDelivery::EverySample, 64,
+			[&Handled, &bCloseOnSample, &Endpoints](TConstArrayView<uint8>) {
+				++Handled;
+				if (bCloseOnSample)
+				{
+					Endpoints.Close();
+				}
+			},
+			Error);
+		TestTrue(FString::Printf(TEXT("sim subscribes to rt/base/odom (%s)"), *Error), Sub != 0);
+
+		rammp::Odometry Sent{};
+		Sent.header.frame_id = "odom";
+		const double Deadline = FPlatformTime::Seconds() + 20.0;
+		while (Handled == 0 && FPlatformTime::Seconds() < Deadline)
+		{
+			Peer.publish(rammp::kBaseOdom, Sent);
+			FPlatformProcess::Sleep(0.05f);
+			Endpoints.Drain();
+		}
+		if (TestTrue(TEXT("the peer's samples arrive"), Handled > 0))
+		{
+			FPlatformProcess::Sleep(0.5f);
+			Endpoints.Drain(); // what the loop above still had in flight
+			// Several waiting (reliable, in one process), and the first one's handler closes the endpoints.
+			for (int32 Index = 0; Index < 5; ++Index)
+			{
+				Peer.publish(rammp::kBaseOdom, Sent);
+			}
+			FPlatformProcess::Sleep(1.0f);
+			bCloseOnSample = true;
+			const int32 Before = Handled;
+			Endpoints.Drain();
+			TestEqual(TEXT("the drain stopped after the handler that closed them"), Handled, Before + 1);
+			for (int32 Index = 0; Index < 5; ++Index)
+			{
+				Peer.publish(rammp::kBaseOdom, Sent);
+			}
+			FPlatformProcess::Sleep(0.5f);
+			Endpoints.Drain();
+			TestEqual(TEXT("and a drain of closed endpoints hands out nothing"), Handled, Before + 1);
+		}
+
+		bOk = !HasAnyErrors();
+		// Stopped here, before the state the callbacks capture (by reference, above) goes: their threads are joined.
+		Peer.stop();
+		Sim.stop();
+	}
+	return bOk;
+}
+
 // RammsRtps::NextSlot: a periodic publisher's next deadline.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRammsRtpsNextSlot, "Ramms.Rtps.NextSlot", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FRammsRtpsNextSlot::RunTest(const FString& Parameters)

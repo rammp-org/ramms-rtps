@@ -22,11 +22,34 @@ bool URammsRtpsSubscriberComponent::Fail(const FString& Error)
 void URammsRtpsSubscriberComponent::BeginPlay()
 {
 	Super::BeginPlay();
+	RAMMS_RTPS_FOLLOW_PARTICIPANT();
+	StartEndpoint();
+}
+
+void URammsRtpsSubscriberComponent::OnRtpsStarted()
+{
+	if (HasBegunPlay())
+	{
+		StartEndpoint();
+	}
+}
+
+void URammsRtpsSubscriberComponent::OnRtpsStopping()
+{
+	StopEndpoint();
+}
+
+void URammsRtpsSubscriberComponent::StartEndpoint()
+{
+	if (SubscriptionId != 0)
+	{
+		return;
+	}
 	ResolvedTopic = RammsRtps::ResolveTopic(Topic, MessageType);
 	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
 	if (!Endpoints)
 	{
-		return; // RTPS off
+		return; // RTPS not running: made when it starts
 	}
 	const FString ResolvedTypeName = RammsRtps::ResolveTypeName(TypeName, MessageType, ResolvedTopic);
 	FString		  Error;
@@ -63,6 +86,13 @@ void URammsRtpsSubscriberComponent::BeginPlay()
 
 void URammsRtpsSubscriberComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	RammsRtps::Unfollow(this);
+	StopEndpoint();
+	Super::EndPlay(EndPlayReason);
+}
+
+void URammsRtpsSubscriberComponent::StopEndpoint()
+{
 	if (SubscriptionId != 0)
 	{
 		if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
@@ -71,7 +101,6 @@ void URammsRtpsSubscriberComponent::EndPlay(const EEndPlayReason::Type EndPlayRe
 		}
 		SubscriptionId = 0;
 	}
-	Super::EndPlay(EndPlayReason);
 }
 
 void URammsRtpsSubscriberComponent::OnSample(TConstArrayView<uint8> Bytes)

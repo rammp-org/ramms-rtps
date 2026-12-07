@@ -15,11 +15,17 @@ namespace ramms_rtps
 }
 class FRammsRtpsEndpoints;
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FRammsRtpsParticipantEvent);
+
 /**
- * The simulator's RTPS participant: one per game instance, so one per PIE session. It starts
- * when play begins (when URammsRtpsSettings::bEnabled, or -RammsRtps) and stops when play ends.
- * Components publish through GetParticipant(): the robot's base topics are added to the
- * possessed robot by URammsRtpsWorldSubsystem.
+ * The game instance's RTPS participant: how a project joins the RTPS (DDS) network, one per game instance (so one per
+ * PIE session). It joins nothing by itself. The project decides whether to join and what to say there: it calls Start
+ * (C++, Blueprint or Python) with GetDefaultOptions() or options of its own, adds the endpoints it wants (the RTPS
+ * components, interface profiles, the Call RTPS Service node, or GetParticipant() from C++), and calls Stop, or lets
+ * play end.
+ *
+ * The components follow the participant: they make their endpoints when it starts (or at Begin Play, when it already
+ * runs) and drop them when it stops, so they can be placed before anything has started it.
  */
 UCLASS()
 class RAMMSRTPS_API URammsRtpsSubsystem : public UGameInstanceSubsystem
@@ -30,23 +36,59 @@ public:
 	URammsRtpsSubsystem();
 	virtual ~URammsRtpsSubsystem() override;
 
-	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-	/** The participant is running: robot software on the same domain can discover the simulator. */
+	/** The subsystem of WorldContextObject's game instance (any object in a game or PIE world), or nullptr. */
+	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS", meta = (WorldContext = "WorldContextObject", DisplayName = "Get RTPS Subsystem"))
+	static URammsRtpsSubsystem* Get(const UObject* WorldContextObject);
+
+	/**
+	 * Join the RTPS network with Options. True when the participant runs; when it does not, Status Text says why (a
+	 * domain out of range, domain 0 refused by Options.DomainZeroPolicy, an interface that cannot be used, or a plugin
+	 * built without its native library). Already running with the same options: nothing changes. With others: it stops
+	 * (On Stopping) and starts again with them (On Started).
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Ramms|RTPS")
+	bool Start(const FRammsRtpsParticipantOptions& Options);
+
+	/** Leave the RTPS network: On Stopping fires (the components drop their endpoints), then the participant stops.
+	 *  Play ending does this too. Nothing when not running. */
+	UFUNCTION(BlueprintCallable, Category = "Ramms|RTPS")
+	void Stop();
+
+	/**
+	 * The project's options: Project Settings > Plugins > RAMMS RTPS (URammsRtpsSettings), with the command line's
+	 * -RammsRtpsDomain=N, -RammsRtpsInterface=A.B.C.D and -RammsRtpsDomainZero=Allow|Warn|Refuse applied. A
+	 * -RammsRtpsDomain= that is not a whole number gives domain -1, which Start refuses: a typo must not become a domain,
+	 * least of all 0, the real robots'.
+	 */
+	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
+	static FRammsRtpsParticipantOptions GetDefaultOptions();
+
+	/** The participant is running: software on the same domain can discover this one. */
 	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
 	bool IsRunning() const;
 
 	/** The DDS domain id in use, or -1 when not running. */
 	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
-	int32 GetDomainId() const { return IsRunning() ? ActiveDomainId : -1; }
+	int32 GetDomainId() const { return IsRunning() ? ActiveOptions.DomainId : -1; }
+
+	/** The options it runs with (meaningful while running). */
+	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
+	FRammsRtpsParticipantOptions GetOptions() const { return ActiveOptions; }
 
 	/** One line on the participant's state: running on which domain and interface, or why not. */
 	UFUNCTION(BlueprintPure, Category = "Ramms|RTPS")
 	FString GetStatusText() const { return StatusText; }
 
-	/** Publish the possessed robot's base topics (URammsRtpsSettings::bPublishBaseTopics). */
-	bool ShouldPublishBaseTopics() const { return IsRunning() && bPublishBaseTopics; }
+	/** After the participant has started: endpoints can be made now. */
+	UPROPERTY(BlueprintAssignable, Category = "Ramms|RTPS")
+	FRammsRtpsParticipantEvent OnStarted;
+
+	/** Before the participant stops (Stop, a Start with other options, or play ending): drop the endpoints made since it
+	 *  started. */
+	UPROPERTY(BlueprintAssignable, Category = "Ramms|RTPS")
+	FRammsRtpsParticipantEvent OnStopping;
 
 	/** The running participant, or nullptr. C++ only (the facade is not a UObject). */
 	ramms_rtps::Participant* GetParticipant() const;
@@ -70,29 +112,20 @@ public:
 	static bool ParseDomainId(const FString& Text, int32& Out);
 
 private:
-	/** The settings, with the command line's overrides applied. */
-	struct FResolved
-	{
-		bool					   bEnabled = false;
-		int32					   DomainId = 46;
-		FString					   DomainError; // a -RammsRtpsDomain= that is not a domain id: not started
-		FString					   InterfaceAddress;
-		FString					   InterfaceNetmask;
-		ERammsRtpsDomainZeroPolicy DomainZeroPolicy = ERammsRtpsDomainZeroPolicy::Warn;
-		bool					   bPublishBaseTopics = true;
-	};
-	static FResolved Resolve();
-
-	void Start(const FResolved& Config);
-	void Stop();
+	bool StartNow(const FRammsRtpsParticipantOptions& Options);
+	void StopNow();
 	void OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaSeconds);
 
 	/** Shared, not unique: its deleter is captured where it is made (the .cpp, where the type is
-	 *  complete), so the generated code that sees only this header never needs the type. */
+	 *  complete), so the generated code that sees only this header never needs the type. Shared also so a drain under
+	 *  way keeps what it drains alive when a handler stops the participant. */
 	TSharedPtr<ramms_rtps::Participant> Participant;
 	TSharedPtr<FRammsRtpsEndpoints>		Endpoints;
 	FDelegateHandle						WorldTickStartHandle;
-	int32								ActiveDomainId = -1;
-	bool								bPublishBaseTopics = true;
-	FString								StatusText = TEXT("RTPS: not started");
+	FRammsRtpsParticipantOptions		ActiveOptions;
+	FString								StatusText = TEXT("RTPS: not started (nothing has called Start)");
+	/** In Stop: a Stop from On Stopping is the same stop, and a Start waits for it to finish (PendingStart). */
+	bool									bStopping = false;
+	TOptional<FRammsRtpsParticipantOptions> PendingStart;
+	bool									bDeinitializing = false;
 };

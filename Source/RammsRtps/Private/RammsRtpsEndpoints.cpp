@@ -56,6 +56,14 @@ namespace
 	/** Responder ids, unique across the process (every play): see Drain. */
 	std::atomic<int64> GNextResponderId{ 1 };
 
+	/** Subscription and server-binding ids, unique across the process too: an id kept from a participant that has since
+	 *  stopped (a component's, or a responder's server) never names an endpoint of the next one. */
+	std::atomic<int32> GNextKey{ 1 };
+	int32			   NextKey()
+	{
+		return GNextKey.fetch_add(1, std::memory_order_relaxed);
+	}
+
 	/** Shared with the callbacks, which may outlive the endpoints (espp stops after them): closing it drops what still comes. */
 	struct FInbox
 	{
@@ -110,6 +118,7 @@ struct FRammsRtpsEndpoints::FImpl
 
 	ramms_rtps::Participant&				Participant;
 	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox;
+	bool									bClosed = false; // Close(): Drain hands out nothing more
 
 	/** Writers by topic: their type and QoS, and whether the typed C++ path (ClaimTypedWriter) owns them. */
 	struct FWriter
@@ -133,16 +142,15 @@ struct FRammsRtpsEndpoints::FImpl
 		FString		  TypeName;
 		FRammsRtpsQos Qos;
 		int32		  Key = 0;
-		// The engine keeps a reader until play ends: with no subscriber left its samples are not queued at all, so a
+		// The engine keeps a reader until the participant stops: with no subscriber left its samples are not queued at all, so a
 		// topic nobody listens to uses none of the inbox.
 		TSharedRef<std::atomic<bool>, ESPMode::ThreadSafe> Wanted = MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(true);
 	};
 	TMap<FString, FReader>	   Readers;
 	TMap<int32, FString>	   ReaderTopics; // key -> topic
 	TMap<int32, FSubscription> Subscriptions;
-	int32					   NextKey = 1;
 
-	/** The engine keeps a server until play ends (it has no removal): a component's server is a binding to it, which
+	/** The engine keeps a server until the participant stops (it has no removal): a component's server is a binding to it, which
 	 *  ends with the component's play, and a later component (after level travel) binds to it again. */
 	struct FServer
 	{
@@ -215,6 +223,12 @@ FRammsRtpsEndpoints::~FRammsRtpsEndpoints()
 	{
 		Impl->Finish(Id, false, {}, TEXT("RTPS stopped"));
 	}
+}
+
+void FRammsRtpsEndpoints::Close()
+{
+	Impl->bClosed = true;
+	Impl->Inbox->bOpen.store(false, std::memory_order_release);
 }
 
 bool FRammsRtpsEndpoints::AddWriter(const FString& Topic, const FString& TypeName, const FRammsRtpsQos& Qos, FString& Error)
@@ -303,7 +317,7 @@ int32 FRammsRtpsEndpoints::Subscribe(const FString& Topic, const FString& TypeNa
 	}
 	if (!Reader)
 	{
-		const int32 Key = Impl->NextKey++;
+		const int32 Key = NextKey();
 		// The callback keeps the inbox alive: espp may still call it while the participant stops, after the endpoints are gone.
 		TSharedRef<FInbox, ESPMode::ThreadSafe>			   Inbox = Impl->Inbox;
 		TSharedRef<std::atomic<bool>, ESPMode::ThreadSafe> Wanted = MakeShared<std::atomic<bool>, ESPMode::ThreadSafe>(true);
@@ -327,7 +341,7 @@ int32 FRammsRtpsEndpoints::Subscribe(const FString& Topic, const FString& TypeNa
 		Impl->ReaderTopics.Add(Key, Topic);
 	}
 	Reader->Wanted->store(true, std::memory_order_release);
-	const int32			  Id = Impl->NextKey++;
+	const int32			  Id = NextKey();
 	FImpl::FSubscription& Sub = Impl->Subscriptions.Add(Id);
 	Sub.Topic = Topic;
 	Sub.Delivery = Delivery;
@@ -377,21 +391,21 @@ int32 FRammsRtpsEndpoints::AddServiceServer(const FString& ServiceAsGiven, const
 		FImpl::FServer& Server = Impl->Servers.FindChecked(*Existing);
 		if (Server.Handler)
 		{
-			Error = FString::Printf(TEXT("%s already has a server in this simulator"), *Service);
+			Error = FString::Printf(TEXT("%s already has a server in this participant"), *Service);
 			return 0;
 		}
 		if (Server.TypeName != TypeName || Server.Band != Band)
 		{
-			Error = FString::Printf(TEXT("%s was served as %s (band %d) earlier in this play, and the participant keeps that server until play ends"),
+			Error = FString::Printf(TEXT("%s was served as %s (band %d) earlier, and the participant keeps that server until it stops"),
 				*Service, *Server.TypeName, static_cast<int32>(Server.Band));
 			return 0;
 		}
 		// Unbound (its component's play ended, a level left): bind it again.
 		Server.Handler = MoveTemp(Handler);
-		Server.SetBinding(Impl->NextKey++);
+		Server.SetBinding(NextKey());
 		return Server.Binding;
 	}
-	const int32											Key = Impl->NextKey++;
+	const int32											Key = NextKey();
 	TSharedRef<FInbox, ESPMode::ThreadSafe>				Inbox = Impl->Inbox;
 	TSharedRef<std::atomic<int32>, ESPMode::ThreadSafe> LiveBinding = MakeShared<std::atomic<int32>, ESPMode::ThreadSafe>(0);
 	auto												OnRequest = [Inbox, Key, LiveBinding](const uint8_t* Data, std::size_t Size, ramms_rtps::ServiceResponder Responder) {
@@ -431,7 +445,7 @@ void FRammsRtpsEndpoints::RemoveServiceServer(int32 Id)
 	{
 		if (Server.Value.Binding == Id)
 		{
-			// The engine's server stays until play ends: its requests go unanswered until something binds it again.
+			// The engine's server stays until the participant stops: its requests go unanswered until something binds it again.
 			Server.Value.Handler = nullptr;
 			Server.Value.SetBinding(0);
 		}
@@ -518,7 +532,13 @@ int64 FRammsRtpsEndpoints::Call(const FString& ServiceAsGiven, const FString& Ty
 
 void FRammsRtpsEndpoints::Drain()
 {
-	FImpl&									I = *Impl;
+	FImpl& I = *Impl;
+	// Closed (the participant stopped): nothing more is handed out, and after each handler below (it may have stopped it)
+	// this returns.
+	if (I.bClosed)
+	{
+		return;
+	}
 	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = I.Inbox;
 
 	// Replies and abandoned calls, all of them: on time is when a reply arrived, not when the game thread got to it, so
@@ -540,9 +560,17 @@ void FRammsRtpsEndpoints::Drain()
 			{
 				I.Finish(Done.CallId, true, Done.Bytes, FString());
 			}
+			if (I.bClosed)
+			{
+				return;
+			}
 		}
 	};
 	DrainCompletions();
+	if (I.bClosed)
+	{
+		return;
+	}
 
 	// Requests, all of them (at most MaxPendingRequests wait, on their own budget).
 	FInbound Item;
@@ -563,6 +591,10 @@ void FRammsRtpsEndpoints::Drain()
 			Responder.Server = Server->Binding;
 			const FRequestHandler Handler = Server->Handler; // the handler may add or remove servers
 			Handler(Item.Bytes, Responder);
+			if (I.bClosed)
+			{
+				return;
+			}
 		}
 	}
 	if (const int32 Overflowed = Inbox->OverflowedRequests.exchange(0); Overflowed > 0)
@@ -621,6 +653,10 @@ void FRammsRtpsEndpoints::Drain()
 				}
 				const FSampleHandler Handler = Current->Handler; // the map may change under the call
 				Handler(List[Index]);
+				if (I.bClosed)
+				{
+					return;
+				}
 			}
 		}
 	}
@@ -630,6 +666,10 @@ void FRammsRtpsEndpoints::Drain()
 	// clock is read now: replies that came meanwhile are taken first, and each send checks it again.
 	const double TimeoutNow = FPlatformTime::Seconds();
 	DrainCompletions();
+	if (I.bClosed)
+	{
+		return;
+	}
 	TArray<int64> CallIds;
 	I.Calls.GetKeys(CallIds);
 	for (const int64 Id : CallIds)
@@ -667,6 +707,10 @@ void FRammsRtpsEndpoints::Drain()
 				: bServed					? FString::Printf(TEXT("the request to %s could not be sent within %.1f s"), *Call->Service, Call->TimeoutSeconds)
 											: FString::Printf(TEXT("no server for %s within %.1f s"), *Call->Service, Call->TimeoutSeconds);
 			I.Finish(Id, false, {}, Why);
+			if (I.bClosed)
+			{
+				return;
+			}
 		}
 	}
 }
@@ -678,6 +722,7 @@ struct FRammsRtpsEndpoints::FImpl
 };
 FRammsRtpsEndpoints::FRammsRtpsEndpoints(ramms_rtps::Participant&) {}
 FRammsRtpsEndpoints::~FRammsRtpsEndpoints() = default;
+void FRammsRtpsEndpoints::Close() {}
 bool FRammsRtpsEndpoints::AddWriter(const FString&, const FString&, const FRammsRtpsQos&, FString& Error)
 {
 	Error = TEXT("RTPS is compiled out");

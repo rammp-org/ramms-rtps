@@ -25,10 +25,33 @@ bool URammsRtpsServiceServerComponent::Fail(const FString& Error)
 void URammsRtpsServiceServerComponent::BeginPlay()
 {
 	Super::BeginPlay();
+	RAMMS_RTPS_FOLLOW_PARTICIPANT();
+	StartEndpoint();
+}
+
+void URammsRtpsServiceServerComponent::OnRtpsStarted()
+{
+	if (HasBegunPlay())
+	{
+		StartEndpoint();
+	}
+}
+
+void URammsRtpsServiceServerComponent::OnRtpsStopping()
+{
+	StopEndpoint();
+}
+
+void URammsRtpsServiceServerComponent::StartEndpoint()
+{
+	if (ServerId != 0)
+	{
+		return;
+	}
 	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
 	if (!Endpoints)
 	{
-		return; // RTPS off
+		return; // RTPS not running: served when it starts
 	}
 	FString Error;
 	// A registered request type (the generated RAMMP services) brings its service, type name and response type.
@@ -78,6 +101,13 @@ void URammsRtpsServiceServerComponent::BeginPlay()
 
 void URammsRtpsServiceServerComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	RammsRtps::Unfollow(this);
+	StopEndpoint();
+	Super::EndPlay(EndPlayReason);
+}
+
+void URammsRtpsServiceServerComponent::StopEndpoint()
+{
 	if (ServerId != 0)
 	{
 		if (FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this))
@@ -86,7 +116,6 @@ void URammsRtpsServiceServerComponent::EndPlay(const EEndPlayReason::Type EndPla
 		}
 		ServerId = 0;
 	}
-	Super::EndPlay(EndPlayReason);
 }
 
 void URammsRtpsServiceServerComponent::OnRequestBytes(TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder)
@@ -126,7 +155,7 @@ bool URammsRtpsServiceServerComponent::RespondStruct(FRammsRtpsResponder Respond
 	FRammsRtpsEndpoints* Endpoints = RammsRtps::EndpointsOf(this);
 	if (!Endpoints || !Responder.IsValid())
 	{
-		return Fail(TEXT("no request to answer (RTPS off, or an empty responder)"));
+		return Fail(TEXT("no request to answer (RTPS not running, or an empty responder)"));
 	}
 	if (ServerId == 0)
 	{

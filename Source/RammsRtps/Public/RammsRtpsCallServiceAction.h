@@ -12,7 +12,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FRammsRtpsReplyEvent, const FInstanc
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FRammsRtpsCallFailedEvent, const FString&, Reason);
 
 /**
- * Calls a ROS 2 service over the simulator's RTPS participant, as a Blueprint async node: waits for a server for up to
+ * Calls a ROS 2 service over the RTPS participant, as a Blueprint async node: waits for a server for up to
  * Timeout, sends Request, and fires On Reply with the response decoded as Response Type, or On Failed with the reason.
  */
 UCLASS()

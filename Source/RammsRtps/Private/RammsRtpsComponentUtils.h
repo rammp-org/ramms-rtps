@@ -24,6 +24,16 @@ namespace RammsRtps
 		return Subsystem ? Subsystem->GetEndpoints() : nullptr;
 	}
 
+	/** Stop following the participant (at End Play). */
+	inline void Unfollow(UObject* Component)
+	{
+		if (URammsRtpsSubsystem* Subsystem = SubsystemOf(Component))
+		{
+			Subsystem->OnStarted.RemoveAll(Component);
+			Subsystem->OnStopping.RemoveAll(Component);
+		}
+	}
+
 	/** A ROS 2 topic name ("/chatter") as DDS spells it ("rt/chatter"); any other name as given. */
 	inline FString DdsTopic(const FString& Topic)
 	{
@@ -53,3 +63,12 @@ namespace RammsRtps
 		return Out;
 	}
 } // namespace RammsRtps
+
+/** In a component's Begin Play: follow its game instance's participant, so its OnRtpsStarted and OnRtpsStopping
+ *  UFUNCTIONs run when the participant starts and before it stops. RammsRtps::Unfollow at End Play. */
+#define RAMMS_RTPS_FOLLOW_PARTICIPANT()                                              \
+	if (URammsRtpsSubsystem* FollowedRtps = RammsRtps::SubsystemOf(this))            \
+	{                                                                                \
+		FollowedRtps->OnStarted.AddUniqueDynamic(this, &ThisClass::OnRtpsStarted);   \
+		FollowedRtps->OnStopping.AddUniqueDynamic(this, &ThisClass::OnRtpsStopping); \
+	}

@@ -23,7 +23,6 @@ public class RammsRtps : ModuleRules
 		});
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"RammsCore",
 			// PublishJson / GetLatestJson / RespondJson: members by name, for Python and scripts.
 			"Json",
 			"JsonUtilities",

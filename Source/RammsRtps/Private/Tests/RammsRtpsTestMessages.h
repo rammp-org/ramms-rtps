@@ -8,12 +8,14 @@
 //   the test);
 // - the wrapper structs (FRammsRtpsUInt32);
 // - FVector / FQuat for geometry_msgs' Vector3, Point and Quaternion.
-// Test-only: not BlueprintType.
+// Test-only: not BlueprintType. And a listener for the subsystem lifecycle test (RammsRtpsSubsystemTests.cpp).
 
 #pragma once
 
 #include "CoreMinimal.h"
+#include "RammsRtpsSubsystem.h"
 #include "RammsRtpsTypes.h"
+#include "UObject/Object.h"
 #include "RammsRtpsTestMessages.generated.h"
 
 UENUM()
@@ -444,4 +446,48 @@ struct FRammsRtpsTestTimes
 	GENERATED_BODY()
 	UPROPERTY()
 	TArray<FRammsRtpsTestTime> Items;
+};
+
+/** Counts a subsystem's On Started and On Stopping, and can stop or start it from them (the lifecycle test). */
+UCLASS()
+class URammsRtpsTestListener : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY()
+	TObjectPtr<URammsRtpsSubsystem> Rtps;
+
+	int32						 Started = 0;
+	int32						 Stopping = 0;
+	bool						 bEndpointsOnStarted = false;
+	bool						 bEndpointsOnStopping = false;
+	bool						 bStopOnStarted = false;
+	bool						 bStartOnStopping = false;
+	bool						 bStartReturned = true;
+	FRammsRtpsParticipantOptions StartOptions;
+
+	UFUNCTION()
+	void OnStarted()
+	{
+		++Started;
+		bEndpointsOnStarted = Rtps && Rtps->GetEndpoints() != nullptr;
+		if (bStopOnStarted && Rtps)
+		{
+			bStopOnStarted = false;
+			Rtps->Stop();
+		}
+	}
+
+	UFUNCTION()
+	void OnStopping()
+	{
+		++Stopping;
+		bEndpointsOnStopping = Rtps && Rtps->GetEndpoints() != nullptr;
+		if (bStartOnStopping && Rtps)
+		{
+			bStartOnStopping = false;
+			bStartReturned = Rtps->Start(StartOptions);
+		}
+	}
 };

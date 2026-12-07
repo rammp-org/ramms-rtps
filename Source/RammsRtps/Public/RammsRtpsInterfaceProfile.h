@@ -25,7 +25,7 @@ enum class ERammsRtpsEndpointKind : uint8
 /**
  * Moves data between a robot and one endpoint's messages: reads the robot to fill a sample it publishes, drives it from
  * a sample it receives, or answers a request. C++ or Blueprint (override the events); set up inline in a profile, and
- * copied per robot when play begins, so its state is the robot's own.
+ * copied per robot each time its endpoints start, so its state is the robot's own.
  */
 UCLASS(Abstract, Blueprintable, EditInlineNew, DefaultToInstanced, CollapseCategories)
 class RAMMSRTPS_API URammsRtpsBinding : public UObject
@@ -51,18 +51,19 @@ public:
 	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
 	bool Answer(const FInstancedStruct& Request, UPARAM(ref) FInstancedStruct& Response);
 
-	/** The robot starts playing the robot (see the interface's Only While Possessed): when play begins if it already
-	 *  does, and each time it is possessed again. Drop state from before it (a pose to difference against). */
+	/** The robot starts playing the robot (see the interface's Only While Possessed): when its endpoints start if it
+	 *  already does, and each time it is possessed again. Drop state from before it (a pose to difference against). */
 	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
 	void Resumed();
 
-	/** The robot stops playing the robot (another is possessed, or play ends): stop driving it, as the real robot does
-	 *  when its commands stop (zero a target Consume set). Resumed follows if it plays the robot again. */
+	/** The robot stops playing the robot (another is possessed, RTPS stops, or play ends): stop driving it, as the real
+	 *  robot does when its commands stop (zero a target Consume set). Resumed follows if it plays the robot again while
+	 *  the endpoints run; Unbind, if they stop. */
 	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
 	void Paused();
 
-	/** The binding is let go: its endpoint did not start after Bind, or play ends. Undo what Bind set up (a delegate it
-	 *  bound on the robot). No event follows. */
+	/** The binding is let go: its endpoint did not start after Bind, RTPS stops, or play ends. Undo what Bind set up
+	 *  (a delegate it bound on the robot). No event follows: when RTPS starts again, a new copy is bound. */
 	UFUNCTION(BlueprintNativeEvent, Category = "RTPS")
 	void Unbind();
 
@@ -137,7 +138,7 @@ struct RAMMSRTPS_API FRammsRtpsProfileEndpoint
 
 /**
  * A robot's RTPS interface as data: its endpoints, each bound to what it reads or drives on the robot. An RTPS
- * Interface component runs one on a robot. The RAMMP Gen1 base (odometry, TF, IMU) is the built-in default.
+ * Interface component runs one on a robot. A data asset, or made in code (NewObject, then fill Endpoints).
  */
 UCLASS(BlueprintType)
 class RAMMSRTPS_API URammsRtpsInterfaceProfile : public UPrimaryDataAsset
@@ -147,8 +148,4 @@ class RAMMSRTPS_API URammsRtpsInterfaceProfile : public UPrimaryDataAsset
 public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RTPS")
 	TArray<FRammsRtpsProfileEndpoint> Endpoints;
-
-	/** The RAMMP base's built-in profile: rt/base/odom, rt/tf and rt/base/imu at 50 Hz from the robot's base body and
-	 *  IMU, as the real MIB publishes them. Made once, kept for the process (transient, never saved). */
-	static URammsRtpsInterfaceProfile* GetBuiltInBaseProfile();
 };
