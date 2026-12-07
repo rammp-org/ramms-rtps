@@ -135,28 +135,11 @@ void URammsRtpsSubsystem::Start(const FResolved& Config)
 		UE_LOG(LogRammsRtps, Error, TEXT("%s"), *StatusText);
 		return;
 	}
-	if (Config.DomainId == 0)
+	if (Config.DomainId == 0 && Config.DomainZeroPolicy == ERammsRtpsDomainZeroPolicy::Refuse)
 	{
-		switch (Config.DomainZeroPolicy)
-		{
-			case ERammsRtpsDomainZeroPolicy::Refuse:
-				StatusText = TEXT("RTPS: not started: domain 0 is the real robots' domain, and DomainZeroPolicy is Refuse");
-				UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *StatusText);
-				return;
-			case ERammsRtpsDomainZeroPolicy::Warn:
-			{
-				const FString Message = TEXT("RTPS is on domain 0, the real robots' domain: the simulator can reach a real robot on this network.");
-				UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *Message);
-				if (GEngine)
-				{
-					GEngine->AddOnScreenDebugMessage(DomainZeroMessageKey(this), 3600.f, FColor::Yellow, Message);
-				}
-				break;
-			}
-			case ERammsRtpsDomainZeroPolicy::Allow:
-			default:
-				break;
-		}
+		StatusText = TEXT("RTPS: not started: domain 0 is the real robots' domain, and DomainZeroPolicy is Refuse");
+		UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *StatusText);
+		return;
 	}
 
 	ramms_rtps::ParticipantConfig NativeConfig;
@@ -195,6 +178,16 @@ void URammsRtpsSubsystem::Start(const FResolved& Config)
 	const FString Interface = Config.InterfaceAddress.IsEmpty() ? TEXT("auto") : Config.InterfaceAddress;
 	StatusText = FString::Printf(TEXT("RTPS: running on domain %d (interface %s)"), ActiveDomainId, *Interface);
 	UE_LOG(LogRammsRtps, Log, TEXT("%s"), *StatusText);
+	// Only once it runs there: a start that failed must not say the simulator is on the robots' domain.
+	if (ActiveDomainId == 0 && Config.DomainZeroPolicy == ERammsRtpsDomainZeroPolicy::Warn)
+	{
+		const FString Message = TEXT("RTPS is on domain 0, the real robots' domain: the simulator can reach a real robot on this network.");
+		UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *Message);
+		if (GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(DomainZeroMessageKey(this), 3600.f, FColor::Yellow, Message);
+		}
+	}
 #else
 	StatusText = TEXT("RTPS: not available: the plugin was built without its native library (run ThirdParty/build.ps1)");
 	UE_LOG(LogRammsRtps, Warning, TEXT("%s"), *StatusText);

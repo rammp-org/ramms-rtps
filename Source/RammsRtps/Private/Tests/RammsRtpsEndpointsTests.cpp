@@ -303,6 +303,11 @@ bool FRammsRtpsEndpointsServices::RunTest(const FString& Parameters)
 		TestEqual(TEXT("a second server while the first serves is refused"), Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Normal, Answer(2), Error), 0);
 		TestEqual(TEXT("nor one spelled without the leading slash: the same DDS topics"), Endpoints.AddServiceServer(TEXT("ramms_rtps_test_rebound"), TimeService, ERammsRtpsBand::Normal, Answer(2), Error), 0);
 		TestEqual(TEXT("nor one with spaces around it"), Endpoints.AddServiceServer(TEXT(" /ramms_rtps_test_rebound "), TimeService, ERammsRtpsBand::Normal, Answer(2), Error), 0);
+		// "//name" keeps one slash in its topics (espp drops one): another service, served alongside (the peer's call to
+		// "/name" below must not reach it).
+		int32		DoubledRequests = 0;
+		const int32 Doubled = Endpoints.AddServiceServer(TEXT("//ramms_rtps_test_rebound"), TimeService, ERammsRtpsBand::Normal, [&DoubledRequests](TConstArrayView<uint8>, FRammsRtpsResponder) { ++DoubledRequests; }, Error);
+		TestTrue(FString::Printf(TEXT("\"//name\" is another service (%s)"), *Error), Doubled != 0);
 		Endpoints.RemoveServiceServer(First);
 		TestEqual(TEXT("a removed server cannot come back as another type"), Endpoints.AddServiceServer(Rebound, TEXT("other::srv::dds_::Type"), ERammsRtpsBand::Normal, Answer(2), Error), 0);
 		TestEqual(TEXT("nor on another band"), Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Low, Answer(2), Error), 0);
@@ -407,6 +412,8 @@ bool FRammsRtpsEndpointsServices::RunTest(const FString& Parameters)
 			FPlatformProcess::Sleep(0.02f);
 		}
 		TestEqual(TEXT("the peer's call reaches the server served again: 7 + 100"), ReboundReply.load(), 107);
+		TestEqual(TEXT("and not \"//name\"'s server: its topics are its own"), DoubledRequests, 0);
+		Endpoints.RemoveServiceServer(Doubled);
 
 		bOk = !HasAnyErrors();
 		Peer.stop();
