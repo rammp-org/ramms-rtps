@@ -63,15 +63,26 @@ void URammsRtpsInterfaceComponent::BeginPlay()
 	{
 		return; // RTPS off
 	}
+	// A binding's Bind (or Resumed) may end this component's play (destroy its robot): then stop, as EndPlay has
+	// already cleaned up what was made.
+	const uint32					  Generation = PlayGeneration;
 	const URammsRtpsInterfaceProfile* Used = Profile ? Profile.Get() : URammsRtpsInterfaceProfile::GetBuiltInBaseProfile();
 	for (const FRammsRtpsProfileEndpoint& Spec : Used->Endpoints)
 	{
 		if (Spec.bEnabled)
 		{
 			Start(Spec);
+			if (Generation != PlayGeneration)
+			{
+				return;
+			}
 		}
 	}
 	UpdatePlaying();
+	if (Generation != PlayGeneration)
+	{
+		return;
+	}
 	UE_LOG(LogRammsRtps, Log, TEXT("%s: RTPS interface %s:\n  %s"), *GetNameSafe(GetOwner()), Profile ? *Profile->GetName() : TEXT("(built-in RAMMP base)"),
 		*FString::Join(Status, TEXT("\n  ")));
 }
@@ -145,8 +156,14 @@ void URammsRtpsInterfaceComponent::Start(const FRammsRtpsProfileEndpoint& Spec)
 	URammsRtpsBinding* Binding = DuplicateObject<URammsRtpsBinding>(Spec.Binding, this);
 	Binding->MessageType = Spec.MessageType;
 	Binding->ResponseType = R.ResponseType;
-	FString Why;
-	if (!Binding->Bind(GetOwner(), Why))
+	FString		 Why;
+	const uint32 Generation = PlayGeneration;
+	const bool	 bBound = Binding->Bind(GetOwner(), Why);
+	if (Generation != PlayGeneration)
+	{
+		return; // Bind ended this component's play: nothing more is made
+	}
+	if (!bBound)
 	{
 		Off(Why.IsEmpty() ? FString(TEXT("the binding did not bind")) : Why);
 		return;
@@ -204,6 +221,10 @@ void URammsRtpsInterfaceComponent::UpdatePlaying()
 	const bool bNow = IsPlayingRobot();
 	if (bNow == bPlaying)
 	{
+		if (bNow)
+		{
+			RetryServers();
+		}
 		return;
 	}
 	bPlaying = bNow;
@@ -241,6 +262,25 @@ void URammsRtpsInterfaceComponent::UpdatePlaying()
 			{
 				return; // the event ended this component's play
 			}
+		}
+	}
+}
+
+void URammsRtpsInterfaceComponent::RetryServers()
+{
+	// A service another robot still held when this one became the robot (its interface had not yet ticked, so not yet
+	// let go): taken as soon as it is free, whichever order the robots' interfaces update in.
+	const double Now = FPlatformTime::Seconds();
+	if (Now < NextServerRetry)
+	{
+		return;
+	}
+	NextServerRetry = Now + 0.25;
+	for (int32 Index = 0; Index < Running.Num(); ++Index)
+	{
+		if (Running[Index].Kind == ERammsRtpsEndpointKind::ServiceServer && Running[Index].ServerId == 0)
+		{
+			BindServer(Index);
 		}
 	}
 }

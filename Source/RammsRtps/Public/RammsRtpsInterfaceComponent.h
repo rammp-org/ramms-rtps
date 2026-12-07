@@ -86,8 +86,10 @@ private:
 	void Start(const FRammsRtpsProfileEndpoint& Spec);
 	/** Follow IsPlayingRobot: on becoming the robot, bindings resume and services are bound; on stopping, services
 	 *  are let go (another robot can then serve them). */
-	void			   UpdatePlaying();
-	void			   BindServer(int32 RunningIndex);
+	void UpdatePlaying();
+	void BindServer(int32 RunningIndex);
+	/** While this robot plays the robot: bind services that are not yet (another robot let go of them since). */
+	void			   RetryServers();
 	void			   OnSample(int32 RunningIndex, TConstArrayView<uint8> Bytes);
 	void			   OnRequest(int32 RunningIndex, TConstArrayView<uint8> Bytes, FRammsRtpsResponder Responder);
 	URammsRtpsBinding* BindingOf(const FRunning& R) const;
@@ -101,6 +103,7 @@ private:
 	TArray<FRunning>										Running;
 	TMap<TWeakObjectPtr<const USceneComponent>, FTransform> OdomOrigins;
 	bool													bPlaying = false;
+	double													NextServerRetry = 0.0; // FPlatformTime::Seconds
 	/** Changes when play begins or ends: a binding's event may end this component's play (destroy its robot), and
 	 *  whoever called it must then stop touching Running. */
 	uint32 PlayGeneration = 0;
