@@ -96,11 +96,20 @@ bool URammsRtpsBaseTopicsComponent::Setup()
 	// One writer per topic per participant: a component added again (a robot re-possessed) reuses them. A writer
 	// the participant refuses gives its claim back, so the next attempt adds it again rather than publishing into
 	// nothing.
-	auto Writer = [Rtps, Participant](const auto& Topic) {
-		const FString Name = UTF8_TO_TCHAR(Topic.name);
-		if (!Rtps->ClaimWriter(Name))
+	// A topic a publisher component already has (or another type) is left alone, with a warning, rather than
+	// publishing into a writer of another type.
+	auto Writer = [this, Rtps, Participant](const auto& Topic) {
+		const FString				Name = UTF8_TO_TCHAR(Topic.name);
+		FString						Error;
+		const ERammsRtpsWriterClaim Claim = Rtps->ClaimWriter(Name, UTF8_TO_TCHAR(Topic.type), &Error);
+		if (Claim == ERammsRtpsWriterClaim::Shared)
 		{
 			return true;
+		}
+		if (Claim == ERammsRtpsWriterClaim::Conflict)
+		{
+			UE_LOG(LogRammsRtps, Warning, TEXT("%s: not publishing %s: %s"), *GetNameSafe(GetOwner()), *Name, *Error);
+			return false;
 		}
 		if (Participant->add_writer(Topic, ramms_rtps::Reliability::Reliable))
 		{

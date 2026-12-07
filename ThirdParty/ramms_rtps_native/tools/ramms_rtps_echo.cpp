@@ -93,24 +93,21 @@ int main(int argc, char **argv) {
     return 1;
   }
   Latest imu, odom, tf;
-  participant.add_reader(rammp::kBaseImu,
-                         std::function<void(const rammp::Imu &)>([&imu](const rammp::Imu &m) {
-                           std::lock_guard<std::mutex> lock(imu.mutex);
-                           imu.imu = m;
-                           imu.count++;
-                         }));
-  participant.add_reader(rammp::kBaseOdom, std::function<void(const rammp::Odometry &)>(
-                                               [&odom](const rammp::Odometry &m) {
-                                                 std::lock_guard<std::mutex> lock(odom.mutex);
-                                                 odom.odom = m;
-                                                 odom.count++;
-                                               }));
-  participant.add_reader(
-      rammp::kTf, std::function<void(const rammp::TFMessage &)>([&tf](const rammp::TFMessage &m) {
-        std::lock_guard<std::mutex> lock(tf.mutex);
-        tf.tf = m;
-        tf.count++;
-      }));
+  participant.add_reader(rammp::kBaseImu, [&imu](const rammp::Imu &m) {
+    std::lock_guard<std::mutex> lock(imu.mutex);
+    imu.imu = m;
+    imu.count++;
+  });
+  participant.add_reader(rammp::kBaseOdom, [&odom](const rammp::Odometry &m) {
+    std::lock_guard<std::mutex> lock(odom.mutex);
+    odom.odom = m;
+    odom.count++;
+  });
+  participant.add_reader(rammp::kTf, [&tf](const rammp::TFMessage &m) {
+    std::lock_guard<std::mutex> lock(tf.mutex);
+    tf.tf = m;
+    tf.count++;
+  });
   std::printf("listening on domain %d for %d s\n", participant.domain_id(), seconds);
 
   int last_imu = 0, last_odom = 0, last_tf = 0;
