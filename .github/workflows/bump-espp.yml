@@ -61,7 +61,7 @@ jobs:
           listed=$(gh api "$compare" --jq '.commits | length')
           noun=commits; [ "$ahead" = "1" ] && noun=commit
           {
-            echo "Moves \`ThirdParty/versions.txt\`'s \`ESPP_REF\` from \`${pinned:0:8}\` to espp's main, \`${latest:0:8}\`: $ahead commits ([compare](https://github.com/$slug/compare/$pinned...$latest))."
+            echo "Moves \`ThirdParty/versions.txt\`'s \`ESPP_REF\` from \`${pinned:0:8}\` to espp's main, \`${latest:0:8}\`: $ahead $noun ([compare](https://github.com/$slug/compare/$pinned...$latest))."
             if [ "$behind" != "0" ]; then
               echo
               echo "**Note:** the pinned commit isn't on espp's main ($behind commits of it aren't), so this also drops them."
