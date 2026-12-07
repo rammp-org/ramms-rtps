@@ -68,6 +68,11 @@ struct RAMMSRTPS_API FRammsRtpsResponder
 	UPROPERTY(BlueprintReadOnly, Category = "RTPS")
 	int64 Id = 0;
 
+	/** The server (its binding's id) the request came to: only it answers, so a responder from another service can't
+	 *  send that service's reply type over this one's reply topic. */
+	UPROPERTY(BlueprintReadOnly, Category = "RTPS")
+	int32 Server = 0;
+
 	bool IsValid() const { return Id != 0; }
 };
 

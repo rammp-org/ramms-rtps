@@ -132,6 +132,11 @@ bool URammsRtpsServiceServerComponent::RespondStruct(FRammsRtpsResponder Respond
 	{
 		return Fail(TEXT("this server is not in play (it answers only while it serves)"));
 	}
+	if (Responder.Server != ServerId)
+	{
+		// Checked before encoding, and the request is left for its own server to answer.
+		return Fail(TEXT("that request came to another service: answer it with that service's server"));
+	}
 	if (!Struct || !Data || !ResponseType || (Struct != ResponseType && !Struct->IsChildOf(ResponseType)))
 	{
 		return Fail(FString::Printf(TEXT("the response is not a %s"), ResponseType ? *ResponseType->GetName() : TEXT("(no Response Type)")));

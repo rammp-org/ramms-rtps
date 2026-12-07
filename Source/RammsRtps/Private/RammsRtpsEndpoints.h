@@ -69,7 +69,7 @@ public:
 	/** Drop a request without answering it (it did not decode): the caller times out. */
 	void Discard(const FRammsRtpsResponder& Responder);
 
-	/** Call Service: waits for a server for up to TimeoutSeconds from now, then sends (never after that); Done runs on
+	/** Call Service: waits for a server for up to TimeoutSeconds (0.1 s to an hour) from now, then sends (never after that); Done runs on
 	 *  the game thread with the reply, or the reason there is none. A reply that arrives after the deadline fails the
 	 *  call. Returns the call's id. */
 	int64 Call(const FString& Service, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done);

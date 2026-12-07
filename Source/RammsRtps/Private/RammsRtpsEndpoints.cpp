@@ -413,24 +413,33 @@ void FRammsRtpsEndpoints::RemoveServiceServer(int32 Id)
 
 bool FRammsRtpsEndpoints::Respond(const FRammsRtpsResponder& Responder, TConstArrayView<uint8> Reply)
 {
-	FImpl::FHeldResponder Held;
-	if (!Impl->Responders.RemoveAndCopyValue(Responder.Id, Held) || !Held.Native.IsValid())
+	// Only for the server the request came to (a responder names it): another's would neither answer nor consume it.
+	const FImpl::FHeldResponder* Found = Impl->Responders.Find(Responder.Id);
+	if (!Found || Found->Binding != Responder.Server || !Found->Native.IsValid())
 	{
 		return false;
 	}
+	const FImpl::FHeldResponder Held = *Found;
+	Impl->Responders.Remove(Responder.Id);
 	Held.Native->reply(Reply.GetData(), static_cast<std::size_t>(Reply.Num()));
 	return true;
 }
 
 void FRammsRtpsEndpoints::Discard(const FRammsRtpsResponder& Responder)
 {
-	Impl->Responders.Remove(Responder.Id);
+	const FImpl::FHeldResponder* Found = Impl->Responders.Find(Responder.Id);
+	if (Found && Found->Binding == Responder.Server)
+	{
+		Impl->Responders.Remove(Responder.Id);
+	}
 }
 
 int64 FRammsRtpsEndpoints::Call(const FString& ServiceAsGiven, const FString& TypeName, TArray<uint8> Request, double TimeoutSeconds, FCallDone Done)
 {
-	const FString								Service = CanonicalServiceName(ServiceAsGiven);
-	const uint32								TimeoutMs = static_cast<uint32>(FMath::Clamp(TimeoutSeconds, 0.1, 3600.0) * 1000.0);
+	const FString Service = CanonicalServiceName(ServiceAsGiven);
+	// One timeout for both the native client and the deadline: 0.1 s to an hour.
+	const double								Timeout = FMath::Clamp(TimeoutSeconds, 0.1, 3600.0);
+	const uint32								TimeoutMs = static_cast<uint32>(Timeout * 1000.0);
 	const FString								ClientKey = FString::Printf(TEXT("%s|%s|%u"), *Service, *TypeName, TimeoutMs);
 	std::shared_ptr<ramms_rtps::ServiceClient>* Client = Impl->Clients.Find(ClientKey);
 	if (!Client)
@@ -453,7 +462,7 @@ int64 FRammsRtpsEndpoints::Call(const FString& ServiceAsGiven, const FString& Ty
 	Call.Client = *Client;
 	Call.Service = Service;
 	Call.Request = MoveTemp(Request);
-	Call.TimeoutSeconds = FMath::Max(0.0, TimeoutSeconds);
+	Call.TimeoutSeconds = Timeout;
 	// From now, on the clock Drain and the replies use: time spent before the next drain (a loading stall) counts.
 	Call.Deadline = FPlatformTime::Seconds() + Call.TimeoutSeconds;
 	Call.Done = MoveTemp(Done);
@@ -515,6 +524,7 @@ void FRammsRtpsEndpoints::Drain()
 					I.Responders.Add(ResponderId, { Item.Responder, Server->Binding });
 					FRammsRtpsResponder Responder;
 					Responder.Id = ResponderId;
+					Responder.Server = Server->Binding;
 					const FRequestHandler Handler = Server->Handler; // the handler may add or remove servers
 					Handler(Item.Bytes, Responder);
 				}
