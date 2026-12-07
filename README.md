@@ -163,6 +163,11 @@ same network, so the default is a sim-only domain. Domain 0 is still allowed for
 hardware-in-the-loop benches on an isolated network, with a warning (`Warn`) or silently
 (`Allow`).
 
+On domain 0 nothing is filtered: the simulator's publishers and service calls reach the real
+robot's command topics and services too (`rammp/mib/motor_command/*`, `/base/acquire_control`,
+...). That is what a hardware-in-the-loop bench is for, so keep the bench's network isolated
+and use `Refuse` on machines that should never drive real hardware.
+
 ## Check it without ROS
 
 `ThirdParty/install/Win64/bin/ramms_rtps_echo.exe` (on domain 46 unless `--domain` says otherwise) subscribes to the three topics and
