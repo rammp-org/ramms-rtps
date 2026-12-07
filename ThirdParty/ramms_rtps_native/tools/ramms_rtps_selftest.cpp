@@ -199,6 +199,15 @@ int main(int argc, char **argv) {
 
   publisher.stop();
   subscriber.stop();
+#if defined(__APPLE__)
+  if (failures > 0 && interface_address.empty()) {
+    std::printf(
+        "On macOS 15 and later, sending to the local network needs the app's Local Network "
+        "permission (System Settings > Privacy & Security > Local Network): its sends fail "
+        "with 'No route to host' until then. --interface 127.0.0.1 tests on loopback, which "
+        "needs none.\n");
+  }
+#endif
   std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;
 }

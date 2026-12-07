@@ -56,11 +56,18 @@ jobs:
           otool -l ThirdParty/install/Mac/bin/ramms_rtps_selftest | grep -A3 LC_BUILD_VERSION | head -4
           cat ThirdParty/install/Mac/INSTALLED.txt
 
-      - name: Self-test (macOS, Linux)
-        if: runner.os != 'Windows'
+      - name: Self-test (Linux)
+        if: runner.os == 'Linux'
         run: |
           dir=$(ls -d ThirdParty/install/*/bin | head -1)
           "$dir/ramms_rtps_selftest" --seconds 30
+
+      # On loopback: macOS's Local Network privacy (macOS 15 and later) refuses multicast to the
+      # LAN from a process nobody has allowed, and nobody can allow the runner's ("No route to
+      # host"). On a Mac at a desk, allowing Local Network for the app is enough.
+      - name: Self-test (macOS, loopback)
+        if: runner.os == 'macOS'
+        run: ThirdParty/install/Mac/bin/ramms_rtps_selftest --interface 127.0.0.1 --seconds 30
 
       - name: Self-test (Windows)
         if: runner.os == 'Windows'
