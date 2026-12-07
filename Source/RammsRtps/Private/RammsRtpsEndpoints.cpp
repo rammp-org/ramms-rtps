@@ -32,6 +32,7 @@ namespace
 		EKind									 Kind = EKind::Sample;
 		int32									 Key = 0; // reader or server
 		int64									 CallId = 0;
+		double									 ReceivedAt = 0.0; // FPlatformTime::Seconds, for replies
 		TArray<uint8>							 Bytes;
 		TSharedPtr<ramms_rtps::ServiceResponder> Responder;
 	};
@@ -106,14 +107,24 @@ struct FRammsRtpsEndpoints::FImpl
 	TMap<int32, FSubscription> Subscriptions;
 	int32					   NextKey = 1;
 
+	/** The engine keeps a server until play ends (it has no removal): a component's server is a binding to it, which
+	 *  ends with the component's play, and a later component (after level travel) binds to it again. */
 	struct FServer
 	{
 		FString			Service;
-		FRequestHandler Handler;
+		FString			TypeName;
+		ERammsRtpsBand	Band = ERammsRtpsBand::Normal;
+		FRequestHandler Handler;	 // empty: unbound, its requests go unanswered
+		int32			Binding = 0; // the id AddServiceServer returned for the current binding, 0 when unbound
 	};
-	TMap<int32, FServer>								  Servers;
-	TSet<FString>										  ServedServices;
-	TMap<int64, TSharedPtr<ramms_rtps::ServiceResponder>> Responders;
+	TMap<int32, FServer> Servers;	 // by key (what its native callback reports)
+	TMap<FString, int32> ServerKeys; // service -> key
+	struct FHeldResponder
+	{
+		TSharedPtr<ramms_rtps::ServiceResponder> Native;
+		int32									 Binding = 0;
+	};
+	TMap<int64, FHeldResponder> Responders;
 
 	// By service, type and timeout: espp expires a client's requests after the client's own timeout, so each call
 	// timeout gets its client.
@@ -123,7 +134,7 @@ struct FRammsRtpsEndpoints::FImpl
 		std::shared_ptr<ramms_rtps::ServiceClient> Client;
 		FString									   Service;
 		TArray<uint8>							   Request;
-		double									   Deadline = 0.0; // set at the first drain
+		double									   Deadline = 0.0; // FPlatformTime::Seconds, from Call()
 		double									   TimeoutSeconds = 5.0;
 		bool									   bSent = false;
 		FCallDone								   Done;
@@ -293,10 +304,24 @@ int32 FRammsRtpsEndpoints::Dropped(int32 Id) const
 
 int32 FRammsRtpsEndpoints::AddServiceServer(const FString& Service, const FString& TypeName, ERammsRtpsBand Band, FRequestHandler Handler, FString& Error)
 {
-	if (Impl->ServedServices.Contains(Service))
+	if (const int32* Existing = Impl->ServerKeys.Find(Service))
 	{
-		Error = FString::Printf(TEXT("%s already has a server in this simulator"), *Service);
-		return 0;
+		FImpl::FServer& Server = Impl->Servers.FindChecked(*Existing);
+		if (Server.Handler)
+		{
+			Error = FString::Printf(TEXT("%s already has a server in this simulator"), *Service);
+			return 0;
+		}
+		if (Server.TypeName != TypeName || Server.Band != Band)
+		{
+			Error = FString::Printf(TEXT("%s was served as %s (band %d) earlier in this play, and the participant keeps that server until play ends"),
+				*Service, *Server.TypeName, static_cast<int32>(Server.Band));
+			return 0;
+		}
+		// Unbound (its component's play ended, a level left): bind it again.
+		Server.Handler = MoveTemp(Handler);
+		Server.Binding = Impl->NextKey++;
+		return Server.Binding;
 	}
 	const int32								Key = Impl->NextKey++;
 	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = Impl->Inbox;
@@ -315,27 +340,49 @@ int32 FRammsRtpsEndpoints::AddServiceServer(const FString& Service, const FStrin
 		Error = FString::Printf(TEXT("the participant refused a server for %s (%s): see the log"), *Service, *TypeName);
 		return 0;
 	}
-	Impl->ServedServices.Add(Service);
-	Impl->Servers.Add(Key, { Service, MoveTemp(Handler) });
+	FImpl::FServer& Server = Impl->Servers.Add(Key);
+	Server.Service = Service;
+	Server.TypeName = TypeName;
+	Server.Band = Band;
+	Server.Handler = MoveTemp(Handler);
+	Server.Binding = Key;
+	Impl->ServerKeys.Add(Service, Key);
 	return Key;
 }
 
 void FRammsRtpsEndpoints::RemoveServiceServer(int32 Id)
 {
-	if (FImpl::FServer* Server = Impl->Servers.Find(Id))
+	if (Id == 0)
 	{
-		Server->Handler = nullptr; // the engine's server stays until play ends; its requests go unanswered
+		return;
+	}
+	for (TPair<int32, FImpl::FServer>& Server : Impl->Servers)
+	{
+		if (Server.Value.Binding == Id)
+		{
+			// The engine's server stays until play ends: its requests go unanswered until something binds it again.
+			Server.Value.Handler = nullptr;
+			Server.Value.Binding = 0;
+		}
+	}
+	// Requests the binding held and did not answer: nobody can answer them now.
+	for (auto It = Impl->Responders.CreateIterator(); It; ++It)
+	{
+		if (It.Value().Binding == Id)
+		{
+			It.RemoveCurrent();
+		}
 	}
 }
 
 bool FRammsRtpsEndpoints::Respond(const FRammsRtpsResponder& Responder, TConstArrayView<uint8> Reply)
 {
-	TSharedPtr<ramms_rtps::ServiceResponder> Native;
-	if (!Impl->Responders.RemoveAndCopyValue(Responder.Id, Native) || !Native.IsValid())
+	FImpl::FHeldResponder Held;
+	if (!Impl->Responders.RemoveAndCopyValue(Responder.Id, Held) || !Held.Native.IsValid())
 	{
 		return false;
 	}
-	Native->reply(Reply.GetData(), static_cast<std::size_t>(Reply.Num()));
+	Held.Native->reply(Reply.GetData(), static_cast<std::size_t>(Reply.Num()));
 	return true;
 }
 
@@ -370,14 +417,17 @@ int64 FRammsRtpsEndpoints::Call(const FString& Service, const FString& TypeName,
 	Call.Service = Service;
 	Call.Request = MoveTemp(Request);
 	Call.TimeoutSeconds = FMath::Max(0.0, TimeoutSeconds);
+	// From now, on the clock Drain and the replies use: time spent before the next drain (a loading stall) counts.
+	Call.Deadline = FPlatformTime::Seconds() + Call.TimeoutSeconds;
 	Call.Done = MoveTemp(Done);
 	return Id;
 }
 
-void FRammsRtpsEndpoints::Drain(double NowSeconds)
+void FRammsRtpsEndpoints::Drain()
 {
 	FImpl&									I = *Impl;
 	TSharedRef<FInbox, ESPMode::ThreadSafe> Inbox = I.Inbox;
+	const double							NowSeconds = FPlatformTime::Seconds();
 
 	// Samples are grouped per reader, so each subscription sees this frame's in order and its limit applies to them.
 	// At most MaxDrainPerCall items a call: a flood cannot hold the game thread, and what is left waits a frame.
@@ -401,7 +451,7 @@ void FRammsRtpsEndpoints::Drain(double NowSeconds)
 					// Unique across every endpoints instance (every play): a responder kept from an earlier play
 					// cannot answer this one's request.
 					const int64 ResponderId = GNextResponderId.fetch_add(1, std::memory_order_relaxed);
-					I.Responders.Add(ResponderId, Item.Responder);
+					I.Responders.Add(ResponderId, { Item.Responder, Server->Binding });
 					FRammsRtpsResponder Responder;
 					Responder.Id = ResponderId;
 					const FRequestHandler Handler = Server->Handler; // the handler may add or remove servers
@@ -410,8 +460,20 @@ void FRammsRtpsEndpoints::Drain(double NowSeconds)
 				break;
 			}
 			case FInbound::EKind::Reply:
-				I.Finish(Item.CallId, true, Item.Bytes, FString());
+			{
+				// On time is when it arrived, not when the game thread got to it: a reply after the deadline fails the
+				// call, and one before it succeeds even after a stall.
+				const FImpl::FCall* Call = I.Calls.Find(Item.CallId);
+				if (Call && Item.ReceivedAt >= Call->Deadline)
+				{
+					I.Finish(Item.CallId, false, {}, FString::Printf(TEXT("the reply from %s came after %.1f s"), *Call->Service, Call->TimeoutSeconds));
+				}
+				else
+				{
+					I.Finish(Item.CallId, true, Item.Bytes, FString());
+				}
 				break;
+			}
 			case FInbound::EKind::Abandon:
 				I.Finish(Item.CallId, false, {}, TEXT("the request was given up on (no reply in time)"));
 				break;
@@ -473,16 +535,13 @@ void FRammsRtpsEndpoints::Drain(double NowSeconds)
 		{
 			continue;
 		}
-		if (Call->Deadline <= 0.0)
-		{
-			Call->Deadline = NowSeconds + Call->TimeoutSeconds;
-		}
 		if (!Call->bSent && NowSeconds < Call->Deadline && Call->Client && Call->Client->server_count() > 0)
 		{
 			auto OnReply = [Inbox, Id](const uint8_t* Data, std::size_t Size) {
 				FInbound Reply;
 				Reply.Kind = FInbound::EKind::Reply;
 				Reply.CallId = Id;
+				Reply.ReceivedAt = FPlatformTime::Seconds();
 				Reply.Bytes.Append(Data, static_cast<int32>(Size));
 				Inbox->Push(MoveTemp(Reply));
 			};
@@ -565,6 +624,6 @@ int64 FRammsRtpsEndpoints::Call(const FString&, const FString&, TArray<uint8>, d
 	}
 	return 0;
 }
-void FRammsRtpsEndpoints::Drain(double) {}
+void FRammsRtpsEndpoints::Drain() {}
 
 #endif // RAMMS_RTPS_WITH_NATIVE

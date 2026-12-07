@@ -222,11 +222,10 @@ FRammsRtpsEndpoints* URammsRtpsSubsystem::GetEndpoints() const
 
 void URammsRtpsSubsystem::OnWorldTickStart(UWorld* World, ELevelTick TickType, float DeltaSeconds)
 {
-	// Every world ticks through here (the editor's too): drain once per tick of this game instance's world. Call
-	// deadlines run on the process's monotonic clock: the endpoints outlive a world (level travel resets its time).
+	// Every world ticks through here (the editor's too): drain once per tick of this game instance's world.
 	if (Endpoints.IsValid() && World && World->GetGameInstance() == GetGameInstance())
 	{
-		Endpoints->Drain(FPlatformTime::Seconds());
+		Endpoints->Drain();
 	}
 }
 

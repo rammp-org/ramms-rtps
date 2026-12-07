@@ -21,6 +21,7 @@
 
 	#include <atomic>
 	#include <mutex>
+	#include <optional>
 
 namespace RammsRtpsEndpointsTest
 {
@@ -99,8 +100,8 @@ bool FRammsRtpsEndpointsLoopback::RunTest(const FString& Parameters)
 		TestTrue(TEXT("peer adds an Odometry writer"), Peer.add_writer(rammp::kBaseOdom));
 		TArray<TArray<uint8>> OdomSamples;
 		const int32			  Sub = Endpoints.Subscribe(
-					  TEXT("rt/base/odom"), UTF8_TO_TCHAR(rammp::kBaseOdom.type), Qos, ERammsRtpsDelivery::EverySample, 64,
-					  [&OdomSamples](TConstArrayView<uint8> Bytes) { OdomSamples.Emplace(Bytes); }, Error);
+			  TEXT("rt/base/odom"), UTF8_TO_TCHAR(rammp::kBaseOdom.type), Qos, ERammsRtpsDelivery::EverySample, 64,
+			  [&OdomSamples](TConstArrayView<uint8> Bytes) { OdomSamples.Emplace(Bytes); }, Error);
 		TestTrue(FString::Printf(TEXT("sim subscribes to rt/base/odom (%s)"), *Error), Sub != 0);
 
 		// 2. Sim -> peer: JointState (the mirror).
@@ -187,7 +188,7 @@ bool FRammsRtpsEndpointsLoopback::RunTest(const FString& Parameters)
 					},
 					nullptr);
 			}
-			Endpoints.Drain(Now - Start);
+			Endpoints.Drain();
 			if (OdomSamples.Num() > 0 && PeerJointCount > 0 && bCallDone && PeerReplySec != TNumericLimits<int32>::Min())
 			{
 				break;
@@ -249,6 +250,174 @@ bool FRammsRtpsEndpointsLoopback::RunTest(const FString& Parameters)
 		Sim.stop();
 	}
 	return bOk;
+}
+
+// Services across a component's play and a stall:
+// 1. A served service whose server was removed (its component left play, a level travelled) can be served again with
+//    the same type and band, and the peer's calls reach the new handler; an old id cannot remove the new binding.
+// 2. A call's deadline counts from Call(): time before the first drain (a loading stall) counts.
+// 3. A reply that arrives after the deadline fails the call, even when the game thread drains it later.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRammsRtpsEndpointsServices, "Ramms.Rtps.Endpoints.Services",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRammsRtpsEndpointsServices::RunTest(const FString& Parameters)
+{
+	using namespace RammsRtpsEndpointsTest;
+	const TCHAR* Rebound = TEXT("/ramms_rtps_test_rebound");
+	const TCHAR* Absent = TEXT("/ramms_rtps_test_absent");
+	const TCHAR* Late = TEXT("/ramms_rtps_test_late");
+
+	ramms_rtps::ParticipantConfig SimConfig;
+	SimConfig.domain_id = Domain;
+	ramms_rtps::ParticipantConfig PeerConfig;
+	PeerConfig.domain_id = Domain;
+	ramms_rtps::Participant Sim(SimConfig);
+	ramms_rtps::Participant Peer(PeerConfig);
+	if (!Sim.start() || !Peer.start())
+	{
+		AddError(TEXT("the participants did not start (no usable network interface?)"));
+		return false;
+	}
+
+	bool bOk = true;
+	{
+		FRammsRtpsEndpoints Endpoints(Sim);
+		FString				Error;
+		auto				Answer = [&Endpoints](int32 Add) {
+			   return [&Endpoints, Add](TConstArrayView<uint8> Request, FRammsRtpsResponder Responder) {
+				   FRammsRtpsTestTime T;
+				   if (FRammsRtpsCdr::Decode(FRammsRtpsTestTime::StaticStruct(), &T, Request))
+				   {
+					   Endpoints.Respond(Responder, EncodeTime(T.Sec + Add, T.NanoSec.Value));
+				   }
+			   };
+		};
+
+		// 1.
+		const int32 First = Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Normal, Answer(1), Error);
+		TestTrue(FString::Printf(TEXT("the sim serves the service (%s)"), *Error), First != 0);
+		TestEqual(TEXT("a second server while the first serves is refused"), Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Normal, Answer(2), Error), 0);
+		Endpoints.RemoveServiceServer(First);
+		TestEqual(TEXT("a removed server cannot come back as another type"), Endpoints.AddServiceServer(Rebound, TEXT("other::srv::dds_::Type"), ERammsRtpsBand::Normal, Answer(2), Error), 0);
+		TestEqual(TEXT("nor on another band"), Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Low, Answer(2), Error), 0);
+		const int32 Second = Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Normal, Answer(100), Error);
+		TestTrue(FString::Printf(TEXT("a removed server can be served again (%s)"), *Error), Second != 0 && Second != First);
+		Endpoints.RemoveServiceServer(First); // stale: the first binding's id
+		TestEqual(TEXT("an old id does not remove the new binding"), Endpoints.AddServiceServer(Rebound, TimeService, ERammsRtpsBand::Normal, Answer(2), Error), 0);
+
+		std::shared_ptr<ramms_rtps::ServiceClient> PeerClient = Peer.add_service_client(TCHAR_TO_UTF8(Rebound), TCHAR_TO_UTF8(TimeService));
+		std::atomic<int32>						   ReboundReply{ TNumericLimits<int32>::Min() };
+		bool									   bPeerCalled = false;
+
+		// 2. No server: the call times out at its first drain once its timeout has passed, however late that drain is.
+		bool	bAbsentDone = false;
+		FString AbsentError;
+		Endpoints.Call(Absent, TimeService, EncodeTime(1, 0), 0.2, [&](bool, TConstArrayView<uint8>, const FString& Why) {
+			bAbsentDone = true;
+			AbsentError = Why;
+		});
+		FPlatformProcess::Sleep(0.3f);
+		Endpoints.Drain();
+		TestTrue(FString::Printf(TEXT("a call past its timeout fails at the first drain (%s)"), *AbsentError), bAbsentDone);
+
+		// 3. The peer's server appears 1 s into a 2 s call, takes the request, and answers after the deadline, while the
+		// game thread is stalled (no drain). espp's own request timeout runs from the send (>= 1 s in), so the reply
+		// still arrives; the next drain must fail the call rather than report it answered.
+		std::mutex									HeldMutex;
+		std::optional<ramms_rtps::ServiceResponder> Held;
+		std::atomic<bool>							bPeerGotLate{ false };
+		bool										bLateDone = false;
+		bool										bLateOk = true;
+		FString										LateError;
+		const double								CallTime = FPlatformTime::Seconds();
+		Endpoints.Call(Late, TimeService, EncodeTime(5, 0), 2.0, [&](bool bReplyOk, TConstArrayView<uint8>, const FString& Why) {
+			bLateDone = true;
+			bLateOk = bReplyOk;
+			LateError = Why;
+		});
+		bool bLateServed = false;
+		while (FPlatformTime::Seconds() < CallTime + 1.9 && !bPeerGotLate)
+		{
+			if (!bLateServed && FPlatformTime::Seconds() >= CallTime + 1.0)
+			{
+				bLateServed = Peer.add_service_server(TCHAR_TO_UTF8(Late), TCHAR_TO_UTF8(TimeService), [&](const uint8_t*, std::size_t, ramms_rtps::ServiceResponder Responder) {
+					std::lock_guard<std::mutex> Lock(HeldMutex);
+					Held.emplace(std::move(Responder));
+					bPeerGotLate = true;
+				});
+				TestTrue(TEXT("the peer serves the late service"), bLateServed);
+			}
+			if (PeerClient && !bPeerCalled && PeerClient->server_count() > 0)
+			{
+				const std::vector<uint8_t> Request = PeerTime(7, 0);
+				bPeerCalled = PeerClient->call_async(
+					Request.data(), Request.size(), [&ReboundReply](const uint8_t* Data, std::size_t Size) {
+						int32  Sec = 0;
+						uint32 NanoSec = 0;
+						if (PeerReadTime(Data, Size, Sec, NanoSec))
+						{
+							ReboundReply = Sec;
+						}
+					},
+					nullptr);
+			}
+			Endpoints.Drain();
+			FPlatformProcess::Sleep(0.02f);
+		}
+		if (TestTrue(TEXT("the late call reached the peer before its deadline"), bPeerGotLate.load()))
+		{
+			FPlatformProcess::Sleep(static_cast<float>(FMath::Max(0.0, CallTime + 2.1 - FPlatformTime::Seconds()))); // past the deadline, no drain
+			{
+				std::lock_guard<std::mutex> Lock(HeldMutex);
+				const std::vector<uint8_t>	Reply = PeerTime(6, 0);
+				Held->reply(Reply.data(), Reply.size());
+			}
+			FPlatformProcess::Sleep(0.2f);
+			Endpoints.Drain();
+			TestTrue(TEXT("the late call finished"), bLateDone);
+			TestFalse(TEXT("a reply after the deadline fails the call"), bLateOk);
+			TestTrue(FString::Printf(TEXT("because it came late (%s)"), *LateError), LateError.Contains(TEXT("came after")));
+		}
+
+		// 1, continued: the peer's call reaches the new binding (sec + 100).
+		const double Until = FPlatformTime::Seconds() + 10.0;
+		while (FPlatformTime::Seconds() < Until && ReboundReply == TNumericLimits<int32>::Min())
+		{
+			if (PeerClient && !bPeerCalled && PeerClient->server_count() > 0)
+			{
+				const std::vector<uint8_t> Request = PeerTime(7, 0);
+				bPeerCalled = PeerClient->call_async(
+					Request.data(), Request.size(), [&ReboundReply](const uint8_t* Data, std::size_t Size) {
+						int32  Sec = 0;
+						uint32 NanoSec = 0;
+						if (PeerReadTime(Data, Size, Sec, NanoSec))
+						{
+							ReboundReply = Sec;
+						}
+					},
+					nullptr);
+			}
+			Endpoints.Drain();
+			FPlatformProcess::Sleep(0.02f);
+		}
+		TestEqual(TEXT("the peer's call reaches the server served again: 7 + 100"), ReboundReply.load(), 107);
+
+		bOk = !HasAnyErrors();
+		Peer.stop();
+		Sim.stop();
+	}
+	return bOk;
+}
+
+// RammsRtps::NextSlot: a periodic publisher's next deadline.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRammsRtpsNextSlot, "Ramms.Rtps.NextSlot", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRammsRtpsNextSlot::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("on time: one period on"), RammsRtps::NextSlot(1.0, 0.02, 1.005), 1.02, 1e-9);
+	TestEqual(TEXT("several periods late: the first slot after now, not now"), RammsRtps::NextSlot(1.0, 0.02, 1.101), 1.12, 1e-9);
+	TestTrue(TEXT("always after now"), RammsRtps::NextSlot(0.0, 0.02, 1.0) > 1.0);
+	TestEqual(TEXT("from the start of play"), RammsRtps::NextSlot(0.0, 0.02, 1.0), 1.02, 1e-9);
+	TestEqual(TEXT("every frame"), RammsRtps::NextSlot(1.0, 0.0, 3.5), 3.5, 1e-12);
+	return true;
 }
 
 #endif
